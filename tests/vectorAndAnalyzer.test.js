@@ -6,7 +6,7 @@ import {
   embedText,
   queryVectorIndex,
 } from '../src/lib/vectorIndex.js';
-import { analyzePullRequest, answerPrQuestion } from '../src/lib/reviewAnalyzer.js';
+import { analyzePullRequest, answerPrQuestion, computeLiveRiskMetrics } from '../src/lib/reviewAnalyzer.js';
 import { SAMPLE_PRS } from '../src/lib/samplePRs.js';
 
 test('embedText produces normalized vectors with high similarity for related security concepts', () => {
@@ -46,4 +46,24 @@ test('analyzePullRequest detects critical security risks, N+1 loops, and compute
 
   const qa = answerPrQuestion('write unit test for this pr', authPr, authAnalysis);
   assert.ok(qa.answer.includes('test('));
+});
+
+test('computeLiveRiskMetrics decrements open counts and riskScore as threads are resolved or fixed', () => {
+  const authPr = SAMPLE_PRS[0];
+  const authAnalysis = analyzePullRequest(authPr, authPr.repoContext);
+  const initial = computeLiveRiskMetrics(authAnalysis.findings, {}, {});
+  assert.equal(initial.openFindings.length, authAnalysis.findings.length);
+  assert.equal(initial.resolvedFindings.length, 0);
+
+  const firstId = authAnalysis.findings[0].id;
+  const afterResolve = computeLiveRiskMetrics(authAnalysis.findings, { [firstId]: true }, {});
+  assert.equal(afterResolve.openFindings.length, authAnalysis.findings.length - 1);
+  assert.equal(afterResolve.resolvedFindings.length, 1);
+  assert.ok(afterResolve.riskScore <= initial.riskScore);
+
+  const allResolvedMap = Object.fromEntries(authAnalysis.findings.map((f) => [f.id, true]));
+  const allCleared = computeLiveRiskMetrics(authAnalysis.findings, allResolvedMap, {});
+  assert.equal(allCleared.openFindings.length, 0);
+  assert.equal(allCleared.riskScore, 0);
+  assert.equal(allCleared.riskLabel, 'Low Risk');
 });

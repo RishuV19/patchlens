@@ -1,39 +1,113 @@
-import { useMemo, useState } from 'react';
-import {
-  ArrowRight,
-  Check,
-  Code2,
-  ExternalLink,
-  GitPullRequest,
-  Layers,
-  Moon,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  Sun,
-  Wrench,
-} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SAMPLE_PRS } from '../lib/samplePRs';
 import { analyzePullRequest } from '../lib/reviewAnalyzer';
+import '../styles/landingHero.css';
+
+function useTypewriter(text, speed = 38, startDelay = 600) {
+  const [count, setCount] = useState(0);
+
+  useEffect(() => {
+    setCount(0);
+    let intervalId = null;
+    const timeoutId = window.setTimeout(() => {
+      intervalId = window.setInterval(() => {
+        setCount((prev) => {
+          if (prev >= text.length) {
+            window.clearInterval(intervalId);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }, speed);
+    }, startDelay);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      if (intervalId) window.clearInterval(intervalId);
+    };
+  }, [text, speed, startDelay]);
+
+  return {
+    displayed: text.slice(0, count),
+    done: count >= text.length,
+  };
+}
 
 export default function LandingPage({
-  theme,
-  onToggleTheme,
   onOpenSamplePr,
   onLoadLivePr,
   liveLoading,
   liveError,
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pillsReady, setPillsReady] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [scrubShift, setScrubShift] = useState(0);
+  const [scrubProgress, setScrubProgress] = useState(0.5);
+  const [navScrolled, setNavScrolled] = useState(false);
+
   const [prUrlInput, setPrUrlInput] = useState('https://github.com/vercel/next.js/pull/74811');
   const [heroFixApplied, setHeroFixApplied] = useState(false);
-  const [showContextDetail, setShowContextDetail] = useState(false);
-  const [sandboxPrIdx, setSandboxPrIdx] = useState(0);
+  const [sandboxIdx, setSandboxIdx] = useState(0);
 
-  const sandboxPr = SAMPLE_PRS[sandboxPrIdx];
+  const prevXRef = useRef(null);
+  const scannerInputRef = useRef(null);
+
+  const { displayed, done } = useTypewriter(
+    'Glad you stopped in. Clean code deserves sharp eyes. Ready to audit a pull request?',
+    36,
+    550
+  );
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setPillsReady(true), 400);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => setNavScrolled(window.scrollY > 40);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Horizontal mouse-scrub control (matches Mainframe sensitivity 0.8 formula)
+  useEffect(() => {
+    const SENSITIVITY = 0.8;
+    const onMove = (e) => {
+      if (prevXRef.current === null) {
+        prevXRef.current = e.clientX;
+        return;
+      }
+      const delta = e.clientX - prevXRef.current;
+      prevXRef.current = e.clientX;
+      setScrubProgress((prev) => {
+        const next = Math.max(0, Math.min(1, prev + (delta / Math.max(1, window.innerWidth)) * SENSITIVITY));
+        setScrubShift((next - 0.5) * 44);
+        return next;
+      });
+    };
+    window.addEventListener('mousemove', onMove, { passive: true });
+    return () => window.removeEventListener('mousemove', onMove);
+  }, []);
+
+  const sandboxPr = SAMPLE_PRS[sandboxIdx];
   const sandboxAnalysis = useMemo(
     () => analyzePullRequest(sandboxPr, sandboxPr.repoContext),
     [sandboxPr]
   );
+
+  const handleCopyCommand = () => {
+    navigator.clipboard.writeText('npx patchlens audit');
+    setCopiedCmd(true);
+    window.setTimeout(() => setCopiedCmd(false), 1800);
+  };
+
+  const scrollToScanner = () => {
+    setMenuOpen(false);
+    document.getElementById('scanner')?.scrollIntoView({ behavior: 'smooth' });
+    window.setTimeout(() => scannerInputRef.current?.focus(), 450);
+  };
 
   const handleScanSubmit = (e) => {
     e.preventDefault();
@@ -42,372 +116,330 @@ export default function LandingPage({
   };
 
   return (
-    <div className="pl-landing">
-      {/* ── Clean Minimal Navigation ───────────────────────────────────── */}
-      <header className="pl-nav">
-        <div className="pl-container pl-nav-inner">
-          <a href="#top" className="pl-brand">
-            <span className="pl-brand-icon" aria-hidden="true">
-              <GitPullRequest size={16} />
-            </span>
-            <span>PatchLens</span>
+    <div className="pl-mf-landing">
+      {/* ── Mouse-Scrubbed Editorial Studio Backdrop ────────────────────── */}
+      <div className="pl-mf-backdrop" aria-hidden="true">
+        <img
+          src="/hero-studio.jpg"
+          alt=""
+          className="pl-mf-backdrop-img"
+          style={{
+            transform: `translate3d(${scrubShift.toFixed(1)}px, ${(scrubShift * 0.14).toFixed(1)}px, 0) scale(1.06)`,
+          }}
+        />
+        <div className="pl-mf-backdrop-vignette" />
+      </div>
+
+      {/* ── Editorial Navbar (z-index: 10) ──────────────────────────────── */}
+      <header className={`pl-mf-nav${navScrolled ? ' is-scrolled' : ''}`}>
+        <a href="#top" className="pl-mf-logo">
+          <span className="pl-mf-logo-word">PatchLens®</span>
+          <span className="pl-mf-logo-star" aria-hidden="true">
+            ✳︎
+          </span>
+        </a>
+
+        <nav className="pl-mf-links" aria-label="Primary sections">
+          <a href="#scanner">Scanner</a>
+          <span className="pl-mf-comma">, </span>
+          <a href="#audits">Audits</a>
+          <span className="pl-mf-comma">, </span>
+          <a
+            href="#workbench"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenSamplePr(SAMPLE_PRS[0]);
+            }}
+          >
+            Studio
           </a>
+          <span className="pl-mf-comma">, </span>
+          <a href="https://github.com/RishuV19/patchlens" target="_blank" rel="noreferrer">
+            GitHub
+          </a>
+        </nav>
 
-          <nav className="pl-nav-links" aria-label="Primary navigation">
-            <a href="#how-it-works">How it works</a>
-            <a href="#sandbox">Sample Audits</a>
-            <a
-              href="#workbench"
-              onClick={(e) => {
-                e.preventDefault();
-                onOpenSamplePr(SAMPLE_PRS[0]);
-              }}
-            >
-              Review Studio
-            </a>
-          </nav>
+        <button type="button" className="pl-mf-cta-link" onClick={scrollToScanner}>
+          Scan a PR
+        </button>
 
-          <div className="pl-nav-actions">
-            <button
-              type="button"
-              className="pl-icon-btn"
-              onClick={onToggleTheme}
-              title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}
-              aria-label="Toggle color theme"
-            >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-            <a
-              href="https://github.com/RishuV19/patchlens"
-              target="_blank"
-              rel="noreferrer"
-              className="pl-btn-ghost sm"
-            >
-              GitHub <ExternalLink size={12} />
-            </a>
-            <button
-              type="button"
-              className="pl-btn sm"
-              onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
-            >
-              Open Studio <ArrowRight size={13} />
-            </button>
-          </div>
-        </div>
+        <button
+          type="button"
+          className={`pl-mf-burger${menuOpen ? ' is-open' : ''}`}
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-label="Toggle navigation menu"
+          aria-expanded={menuOpen}
+        >
+          <span />
+          <span />
+          <span />
+        </button>
       </header>
 
-      {/* ── Centered Friendly Hero + Interactive Preview Below ──────────── */}
-      <section id="top" className="pl-hero">
-        <div className="pl-container">
-          <div className="pl-hero-header">
-            <div className="pl-pill-note">
-              <span className="pl-pill-dot" />
-              <span>Works live on any public GitHub PR</span>
-            </div>
+      {/* Mobile Fullscreen Overlay (z-index: 9) */}
+      <div className={`pl-mf-mobile-menu${menuOpen ? ' is-open' : ''}`}>
+        <a href="#scanner" onClick={() => setMenuOpen(false)}>
+          Scanner
+        </a>
+        <a href="#audits" onClick={() => setMenuOpen(false)}>
+          Audits
+        </a>
+        <button
+          type="button"
+          onClick={() => {
+            setMenuOpen(false);
+            onOpenSamplePr(SAMPLE_PRS[0]);
+          }}
+        >
+          Open Studio
+        </button>
+        <a href="https://github.com/RishuV19/patchlens" target="_blank" rel="noreferrer">
+          GitHub
+        </a>
+        <button
+          type="button"
+          style={{ textDecoration: 'underline', textUnderlineOffset: 5 }}
+          onClick={scrollToScanner}
+        >
+          Scan a PR
+        </button>
+      </div>
 
-            <h1>Catch pull request bugs before you hit merge.</h1>
+      {/* ── Full-Viewport Hero (z-index: 1) ─────────────────────────────── */}
+      <section id="top" className="pl-mf-hero">
+        <div className="pl-mf-hero-content">
+          <p className="pl-mf-blurred-intro" aria-hidden="true">
+            Hey there, meet P.A.T.C.H,
+            <br />
+            PatchLens&apos;s Adaptive Tree &amp; Code Health Agent
+          </p>
 
-            <p>
-              Paste a GitHub PR link below. PatchLens checks changed lines against your repository
-              rules, explains issues in plain English, and lets you apply clean fixes in one click.
-            </p>
+          <p className="pl-mf-typewriter">
+            {displayed}
+            {!done && <span className="pl-mf-cursor" aria-hidden="true" />}
+          </p>
 
-            <form className="pl-search-card" onSubmit={handleScanSubmit}>
-              <div className="pl-search-bar">
-                <Search size={16} style={{ color: 'var(--text-mute)', flexShrink: 0 }} />
-                <input
-                  id="pl-hero-pr-url"
-                  name="heroPrUrl"
-                  type="text"
-                  value={prUrlInput}
-                  onChange={(e) => setPrUrlInput(e.target.value)}
-                  placeholder="Paste GitHub PR URL (e.g. https://github.com/owner/repo/pull/123)"
-                  aria-label="GitHub Pull Request URL"
-                />
-                <button type="submit" className="pl-btn" disabled={liveLoading}>
-                  {liveLoading ? 'Loading PR...' : 'Review PR'} <ArrowRight size={14} />
-                </button>
-              </div>
-
-              {liveError && <div className="pl-error-banner">{liveError}</div>}
-
-              <div className="pl-sample-pills">
-                <span>Or explore a sample PR:</span>
-                {SAMPLE_PRS.map((pr) => (
-                  <button
-                    key={pr.id}
-                    type="button"
-                    className="pl-chip"
-                    onClick={() => onOpenSamplePr(pr)}
-                  >
-                    {pr.repo.split('/')[1]} #{pr.number}
-                  </button>
-                ))}
-              </div>
-            </form>
-          </div>
-
-          {/* Spacious Single-Card Interactive Inline Patch Preview */}
-          <div className="pl-preview-window" aria-label="Interactive inline fix preview">
-            <div className="pl-window-bar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div className="pl-window-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-                <span className="pl-window-file">src/routes/invoices.ts · PR #418</span>
-              </div>
-              <span className={`pl-status-pill ${heroFixApplied ? 'good' : 'bad'}`}>
-                {heroFixApplied ? <Check size={12} /> : null}
-                {heroFixApplied ? 'Fixed & Safe' : '1 Critical Issue Found'}
+          <div className={`pl-mf-pills${pillsReady ? ' is-visible' : ''}`}>
+            <button
+              type="button"
+              className="pl-mf-pill"
+              onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
+            >
+              Audit PR #418 (SQLi &amp; Secrets)
+            </button>
+            <button type="button" className="pl-mf-pill" onClick={scrollToScanner}>
+              Scan a GitHub PR URL
+            </button>
+            <button
+              type="button"
+              className="pl-mf-pill"
+              onClick={() => onOpenSamplePr(SAMPLE_PRS[1])}
+            >
+              Inspect React Poller #509
+            </button>
+            <button
+              type="button"
+              className="pl-mf-pill"
+              onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
+            >
+              Open Review Studio
+            </button>
+            <button type="button" className="pl-mf-pill-outline" onClick={handleCopyCommand}>
+              <span>
+                {copiedCmd ? (
+                  'Copied CLI command!'
+                ) : (
+                  <>
+                    Run: <span style={{ textDecoration: 'underline', textUnderlineOffset: 2 }}>npx patchlens audit</span>
+                  </>
+                )}
               </span>
-            </div>
-
-            <div className="pl-diff-body">
-              <div className="pl-code-row is-hunk">
-                <span className="pl-code-ln">..</span>
-                <span className="pl-code-sign">@@</span>
-                <span className="pl-code-text">@@ -18,5 +18,6 @@ export async function getInvoiceByCustomer(req, res)</span>
-              </div>
-              <div className="pl-code-row">
-                <span className="pl-code-ln">19</span>
-                <span className="pl-code-sign"> </span>
-                <span className="pl-code-text">  const {'{'} customerId {'}'} = req.query;</span>
-              </div>
-              {heroFixApplied ? (
-                <>
-                  <div className="pl-code-row is-del">
-                    <span className="pl-code-ln">22</span>
-                    <span className="pl-code-sign">-</span>
-                    <span className="pl-code-text">{'  const rows = await db.query(`SELECT * FROM invoices WHERE customer_id = \'${customerId}\'`);'}</span>
-                  </div>
-                  <div className="pl-code-row is-add">
-                    <span className="pl-code-ln">22</span>
-                    <span className="pl-code-sign">+</span>
-                    <span className="pl-code-text">{"  const rows = await db.query('SELECT * FROM invoices WHERE customer_id = $1', [customerId]);"}</span>
-                  </div>
-                </>
-              ) : (
-                <div className="pl-code-row is-add">
-                  <span className="pl-code-ln">22</span>
-                  <span className="pl-code-sign">+</span>
-                  <span className="pl-code-text">{'  const rows = await db.query(`SELECT * FROM invoices WHERE customer_id = \'${customerId}\'`);'}</span>
-                </div>
-              )}
-              <div className="pl-code-row">
-                <span className="pl-code-ln">23</span>
-                <span className="pl-code-sign"> </span>
-                <span className="pl-code-text">  if (!rows.length) return res.status(404).json({'{'} error: &apos;Invoice not found&apos; {'}'});</span>
-              </div>
-            </div>
-
-            <div className="pl-comment-card">
-              <div className="pl-comment-head">
-                <span className="pl-comment-title">
-                  <span className={`pl-status-pill ${heroFixApplied ? 'good' : 'bad'}`}>
-                    {heroFixApplied ? 'Applied' : 'Security'}
-                  </span>
-                  {heroFixApplied
-                    ? 'Parameterized SQL query applied cleanly'
-                    : 'SQL query builds directly from user input'}
-                </span>
-                <button
-                  type="button"
-                  className="pl-chip"
-                  onClick={() => setShowContextDetail((v) => !v)}
-                >
-                  Context: postgresPool.ts (91% match)
-                </button>
-              </div>
-
-              <p className="pl-comment-body">
-                {heroFixApplied
-                  ? 'Passing customerId as a bound parameter ($1) keeps user input isolated from SQL syntax.'
-                  : 'Interpolating customerId inside a template string allows SQL injection. Switch to bound parameters to match your postgresPool.ts wrapper.'}
-              </p>
-
-              {showContextDetail && (
-                <div style={{ fontSize: 12.5, color: 'var(--text-dim)', padding: '8px 12px', borderRadius: 8, background: 'var(--bg-2)' }}>
-                  Matched repository rule <strong>.patchlens/rules/security-sql.md</strong> and wrapper{' '}
-                  <strong>src/db/postgresPool.ts</strong> via hybrid 128-dim vector similarity.
-                </div>
-              )}
-
-              {!heroFixApplied && (
-                <div className="pl-suggestion-box">
-                  {"  const rows = await db.query('SELECT * FROM invoices WHERE customer_id = $1', [customerId]);"}
-                </div>
-              )}
-
-              <div className="pl-comment-actions">
-                <button
-                  type="button"
-                  className={heroFixApplied ? 'pl-btn-ghost sm' : 'pl-btn sm'}
-                  onClick={() => setHeroFixApplied((v) => !v)}
-                >
-                  <Wrench size={13} /> {heroFixApplied ? 'Undo Preview Fix' : 'Apply Fix in Preview'}
-                </button>
-                <button
-                  type="button"
-                  className="pl-btn-ghost sm"
-                  onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
-                >
-                  Open full PR in Studio <ArrowRight size={13} />
-                </button>
-              </div>
-            </div>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <rect x="4" y="4" width="6.5" height="6.5" rx="1.2" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M8 4V2.7A1.2 1.2 0 0 0 6.8 1.5H2.7A1.2 1.2 0 0 0 1.5 2.7v4.1A1.2 1.2 0 0 0 2.7 8H4" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+            </button>
           </div>
+        </div>
+
+        <div className="pl-mf-scrub-hint">
+          <span>OPTICAL SCRUB {Math.round(scrubProgress * 100)}% · VECTOR PR REVIEW ENGINE</span>
+          <a href="#scanner">Scroll to scan diffs ↓</a>
         </div>
       </section>
 
-      {/* ── Friendly 3-Step Overview ───────────────────────────────────── */}
-      <section id="how-it-works" className="pl-section tinted">
-        <div className="pl-container">
-          <div className="pl-section-head">
-            <h2>Built to read like a thoughtful teammate</h2>
-            <p>
-              No noisy walls of warnings. Every suggestion explains what broke, why it matters for
-              your codebase, and how to fix it cleanly.
+      {/* ── Below-Fold Live GitHub Scanner + Interactive Code Fix Demo ──── */}
+      <div className="pl-mf-below">
+        <section id="scanner" className="pl-mf-section">
+          <div className="pl-mf-wrap">
+            <div className="pl-mf-sec-kicker">01 — LIVE GITHUB DIFF SCANNER</div>
+            <h2 className="pl-mf-sec-title">Paste any public Pull Request URL.</h2>
+            <p className="pl-mf-sec-sub">
+              PatchLens parses unified hunks via <code>/api/pr</code>, matches repository invariants
+              with 128-dim cosine + BM25 retrieval, and emits one-click security patches.
             </p>
-          </div>
 
-          <div className="pl-steps-grid">
-            <div className="pl-step-card">
-              <div className="pl-step-icon">
-                <Code2 size={18} />
-              </div>
-              <h3>1. Reads real Git diffs</h3>
-              <p>
-                Loads any public GitHub Pull Request via <code>/api/pr</code> and parses exact added
-                and removed lines across every modified file.
-              </p>
-            </div>
-
-            <div className="pl-step-card">
-              <div className="pl-step-icon">
-                <Layers size={18} />
-              </div>
-              <h3>2. Matches repo context</h3>
-              <p>
-                Indexes codebase rules and optional Pinecone vectors so every review comment cites
-                your own wrappers, hooks, and style conventions.
-              </p>
-            </div>
-
-            <div className="pl-step-card">
-              <div className="pl-step-icon">
-                <ShieldCheck size={18} />
-              </div>
-              <h3>3. Apply &amp; export reviews</h3>
-              <p>
-                Test suggested patches inline, ask follow-up questions to generate unit tests, and
-                export polished Markdown ready for GitHub PR comments.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ── Friendly Audit Explorer ────────────────────────────────────── */}
-      <section id="sandbox" className="pl-section">
-        <div className="pl-container">
-          <div className="pl-section-head">
-            <h2>See what PatchLens catches across real scenarios</h2>
-            <p>
-              Switch between three realistic pull requests to preview automated summaries before
-              jumping into the diff editor.
-            </p>
-          </div>
-
-          <div className="pl-explorer-tabs">
-            {SAMPLE_PRS.map((pr, idx) => (
-              <button
-                key={pr.id}
-                type="button"
-                className={`pl-explorer-tab${idx === sandboxPrIdx ? ' is-active' : ''}`}
-                onClick={() => setSandboxPrIdx(idx)}
-              >
-                <strong>{pr.repo.split('/')[1]} #{pr.number}</strong>
-                <span>{pr.title}</span>
+            <form className="pl-mf-scanner-form" onSubmit={handleScanSubmit}>
+              <input
+                ref={scannerInputRef}
+                id="pl-hero-pr-url"
+                name="heroPrUrl"
+                type="text"
+                value={prUrlInput}
+                onChange={(e) => setPrUrlInput(e.target.value)}
+                placeholder="https://github.com/owner/repo/pull/123 or owner/repo#123"
+                aria-label="GitHub Pull Request URL"
+              />
+              <button type="submit" className="pl-mf-scanner-btn" disabled={liveLoading}>
+                {liveLoading ? 'Fetching PR...' : 'Review PR →'}
               </button>
-            ))}
-          </div>
+            </form>
 
-          <div className="pl-explorer-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-              <div>
-                <h3 style={{ margin: '0 0 4px', fontSize: 18 }}>{sandboxPr.title}</h3>
-                <span style={{ fontSize: 13, color: 'var(--text-dim)' }}>
-                  {sandboxPr.repo} · Opened by @{sandboxPr.author}
+            {liveError && (
+              <p style={{ color: '#be123c', fontSize: 13.5, marginBottom: 16 }}>{liveError}</p>
+            )}
+
+            <div className="pl-mf-diff-surface">
+              <div className="pl-mf-diff-head">
+                <span>src/routes/invoices.ts · PR #418</span>
+                <span className={heroFixApplied ? 'pl-mf-badge-good' : 'pl-mf-badge-bad'}>
+                  {heroFixApplied ? '✓ Parameterized & Safe' : '1 Critical SQLi'}
                 </span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span
-                  className={`pl-status-pill ${
-                    sandboxAnalysis.summary.riskScore >= 65
-                      ? 'bad'
-                      : sandboxAnalysis.summary.riskScore >= 30
-                        ? 'warn'
-                        : 'good'
-                  }`}
-                >
-                  Risk Score: {sandboxAnalysis.summary.riskScore}/100
-                </span>
-                <button
-                  type="button"
-                  className="pl-btn sm"
-                  onClick={() => onOpenSamplePr(sandboxPr)}
-                >
-                  <Sparkles size={13} /> Open in Studio
-                </button>
+
+              <div className="pl-mf-diff-lines">
+                <div className="pl-mf-line is-hunk">
+                  <span>..</span>
+                  <span>@@</span>
+                  <span>@@ -18,5 +18,6 @@ export async function getInvoiceByCustomer(req, res)</span>
+                </div>
+                <div className="pl-mf-line">
+                  <span>19</span>
+                  <span> </span>
+                  <span>  const {'{'} customerId {'}'} = req.query;</span>
+                </div>
+                {heroFixApplied ? (
+                  <>
+                    <div className="pl-mf-line is-del">
+                      <span>22</span>
+                      <span>-</span>
+                      <span>{'  const rows = await db.query(`SELECT * FROM invoices WHERE customer_id = \'${customerId}\'`);'}</span>
+                    </div>
+                    <div className="pl-mf-line is-add">
+                      <span>22</span>
+                      <span>+</span>
+                      <span>{"  const rows = await db.query('SELECT * FROM invoices WHERE customer_id = $1', [customerId]);"}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="pl-mf-line is-add">
+                    <span>22</span>
+                    <span>+</span>
+                    <span>{'  const rows = await db.query(`SELECT * FROM invoices WHERE customer_id = \'${customerId}\'`);'}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="pl-mf-inline-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <strong style={{ fontSize: 14 }}>
+                    {heroFixApplied
+                      ? 'Fix applied cleanly inside diff hunk'
+                      : 'SQL query builds directly from interpolated request input'}
+                  </strong>
+                  <span style={{ fontFamily: 'var(--mono)', fontSize: 11.5, color: 'rgba(0,0,0,0.6)' }}>
+                    Vector match: src/db/postgresPool.ts (91%)
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: 13.5, color: 'rgba(0,0,0,0.68)', lineHeight: 1.55 }}>
+                  {heroFixApplied
+                    ? 'Bound parameters keep user-controlled strings isolated from SQL query parsing.'
+                    : 'Interpolating customerId opens SQL injection. Apply the suggested $1 binding below.'}
+                </p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="pl-mf-scanner-btn"
+                    style={{ height: 34, padding: '0 16px', fontSize: 12.5 }}
+                    onClick={() => setHeroFixApplied((v) => !v)}
+                  >
+                    {heroFixApplied ? 'Revert Preview Fix' : 'Apply Fix in Preview'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pl-mf-pill"
+                    style={{ fontSize: 12.5, padding: '5px 15px' }}
+                    onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
+                  >
+                    Open 3-Pane Studio →
+                  </button>
+                </div>
               </div>
             </div>
-
-            <p style={{ margin: 0, color: 'var(--text-dim)', lineHeight: 1.6 }}>
-              {sandboxAnalysis.summary.overview}
-            </p>
-
-            <table className="pl-table">
-              <thead>
-                <tr>
-                  <th>File</th>
-                  <th>Changes</th>
-                  <th>Summary</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sandboxAnalysis.summary.fileWalkthrough.map((fw) => (
-                  <tr key={fw.filename}>
-                    <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>{fw.filename}</td>
-                    <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>
-                      <span style={{ color: 'var(--good)' }}>+{fw.additions}</span>{' '}
-                      <span style={{ color: 'var(--bad)' }}>-{fw.deletions}</span>
-                    </td>
-                    <td>{fw.summary}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <footer className="pl-footer">
-        <div className="pl-container pl-footer-inner">
-          <span style={{ color: 'var(--text-dim)', fontSize: 13 }}>
-            <strong style={{ color: 'var(--text)' }}>PatchLens</strong> — Context-Aware AI PR
-            Reviewer · Built with React, Vite &amp; Serverless Vector RAG.
-          </span>
-          <button
-            type="button"
-            className="pl-btn"
-            onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
-          >
-            Open Review Studio <ArrowRight size={14} />
-          </button>
-        </div>
-      </footer>
+        <section id="audits" className="pl-mf-section">
+          <div className="pl-mf-wrap">
+            <div className="pl-mf-sec-kicker">02 — BUNDLED CODEBASE AUDITS</div>
+            <h2 className="pl-mf-sec-title">Compare risk scores across sample pull requests.</h2>
+
+            <div className="pl-mf-audit-tabs">
+              {SAMPLE_PRS.map((pr, idx) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  className={`pl-mf-audit-tab${idx === sandboxIdx ? ' is-active' : ''}`}
+                  onClick={() => setSandboxIdx(idx)}
+                >
+                  <strong>{pr.repo.split('/')[1]} #{pr.number}</strong>
+                  <span>{pr.title}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="pl-mf-diff-surface" style={{ padding: 24 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
+                <div>
+                  <h3 style={{ margin: '0 0 4px', fontSize: 18 }}>{sandboxPr.title}</h3>
+                  <span style={{ fontSize: 13, color: 'rgba(0,0,0,0.6)' }}>
+                    {sandboxPr.repo} · @{sandboxPr.author}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span className={sandboxAnalysis.summary.riskScore >= 65 ? 'pl-mf-badge-bad' : 'pl-mf-badge-good'}>
+                    Risk {sandboxAnalysis.summary.riskScore}/100
+                  </span>
+                  <button
+                    type="button"
+                    className="pl-mf-scanner-btn"
+                    style={{ height: 34, padding: '0 16px', fontSize: 12.5 }}
+                    onClick={() => onOpenSamplePr(sandboxPr)}
+                  >
+                    Open PR #{sandboxPr.number} →
+                  </button>
+                </div>
+              </div>
+              <p style={{ margin: 0, fontSize: 14, color: 'rgba(0,0,0,0.72)', lineHeight: 1.6 }}>
+                {sandboxAnalysis.summary.overview}
+              </p>
+            </div>
+
+            <footer className="pl-mf-footer">
+              <span style={{ fontSize: 13.5, color: 'rgba(0,0,0,0.65)' }}>
+                <strong>PatchLens®</strong> — Context-Aware AI PR Reviewer · 10/10 Engine Unit Tests · Vercel Serverless
+              </span>
+              <button
+                type="button"
+                className="pl-mf-scanner-btn"
+                onClick={() => onOpenSamplePr(SAMPLE_PRS[0])}
+              >
+                Launch 3-Pane Review Workbench →
+              </button>
+            </footer>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

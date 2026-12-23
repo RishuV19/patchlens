@@ -246,12 +246,63 @@ export function analyzePullRequest(pr, repoContextDocs = []) {
   };
 }
 
-export function answerPrQuestion(question, pr, analysis) {
+const SEVERITY_WEIGHT = {
+  critical: 25,
+  warning: 10,
+  suggestion: 4,
+};
+
+/**
+ * Computes live open findings, resolved findings, severity counts, and 0-100
+ * risk score excluding any threads marked resolved or fixed with Apply Fix.
+ */
+export function computeLiveRiskMetrics(findings = [], resolvedIds = {}, appliedFixIds = {}) {
+  const openFindings = [];
+  const resolvedFindings = [];
+
+  for (let i = 0; i < findings.length; i += 1) {
+    const f = findings[i];
+    if (resolvedIds[f.id] || appliedFixIds[f.id] || f.resolved || f.applied) {
+      resolvedFindings.push(f);
+    } else {
+      openFindings.push(f);
+    }
+  }
+
+  const criticalCount = openFindings.filter((f) => f.severity === 'critical').length;
+  const warningCount = openFindings.filter((f) => f.severity === 'warning').length;
+  const suggestionCount = openFindings.filter((f) => f.severity === 'suggestion').length;
+
+  const rawRisk = openFindings.reduce(
+    (sum, f) => sum + (SEVERITY_WEIGHT[f.severity] || 4),
+    0
+  );
+  const riskScore = Math.min(100, rawRisk);
+  const riskLabel =
+    riskScore >= 65 ? 'High Risk' : riskScore >= 30 ? 'Moderate Risk' : 'Low Risk';
+
+  return {
+    openFindings,
+    resolvedFindings,
+    criticalCount,
+    warningCount,
+    suggestionCount,
+    riskScore,
+    riskLabel,
+  };
+}
+
+export function answerPrQuestion(question, pr, analysis, metricsOverride = null) {
   const q = (question || '').trim();
   if (!q) return { answer: 'Ask anything about security risks, line diffs, or test cases for this PR.', citations: [] };
 
+  const activeFindings = metricsOverride?.openFindings || analysis.findings || [];
+  const activeRiskScore = metricsOverride?.riskScore ?? analysis.summary.riskScore;
+  const activeRiskLabel = metricsOverride?.riskLabel ?? analysis.summary.riskLabel;
+  const activeCritical = metricsOverride?.criticalCount ?? analysis.summary.criticalCount;
+
   const citations = queryVectorIndex(analysis.vectorIndex || [], q, { topK: 4 });
-  const relatedFindings = (analysis.findings || []).filter(
+  const relatedFindings = activeFindings.filter(
     (f) =>
       f.title.toLowerCase().includes(q.toLowerCase()) ||
       f.filename.toLowerCase().includes(q.toLowerCase()) ||
@@ -260,7 +311,7 @@ export function answerPrQuestion(question, pr, analysis) {
   );
 
   if (/\b(test|unit|vitest|jest)\b/i.test(q)) {
-    const firstCritical = analysis.findings[0];
+    const firstCritical = activeFindings[0] || analysis.findings?.[0];
     const targetFile = firstCritical?.filename || pr.files?.[0]?.filename || 'module.js';
     return {
       answer: `Generated targeted regression test outline for \`${targetFile}\` covering boundary validation and error guards:\n\n\`\`\`js\ntest('${targetFile} rejects malformed input and enforces safety guard', async () => {\n  await assert.rejects(() => handler({ id: "1' OR '1'='1" }), /Invalid|HTTP/);\n});\n\`\`\``,
@@ -271,13 +322,13 @@ export function answerPrQuestion(question, pr, analysis) {
   if (relatedFindings.length > 0) {
     const top = relatedFindings[0];
     return {
-      answer: `Found **${relatedFindings.length} matching finding(s)** — primary concern in \`${top.filename}:${top.line}\` (**${top.title}**): ${top.message}${top.suggestion ? `\n\nRecommended fix:\n\`${top.suggestion.split('\n')[0]}\`` : ''}`,
+      answer: `Found **${relatedFindings.length} open finding(s)** — primary concern in \`${top.filename}:${top.line}\` (**${top.title}**): ${top.message}${top.suggestion ? `\n\nRecommended fix:\n\`\`\`js\n${top.suggestion.split('\n')[0]}\n\`\`\`` : ''}`,
       citations,
     };
   }
 
   return {
-    answer: `Across **${analysis.summary.filesChanged} changed files** (+${analysis.summary.additions}/-${analysis.summary.deletions}), PatchLens rates this PR **${analysis.summary.riskScore}/100 (${analysis.summary.riskLabel})**. ${analysis.summary.criticalCount > 0 ? `Focus immediately on \`${analysis.findings[0].filename}:${analysis.findings[0].line}\` (${analysis.findings[0].title}).` : 'No critical blockers were detected; review the inline suggestions and vector matches below.'}`,
+    answer: `Across **${analysis.summary.filesChanged} changed files** (+${analysis.summary.additions}/-${analysis.summary.deletions}), PatchLens rates open risk at **${activeRiskScore}/100 (${activeRiskLabel})**. ${activeCritical > 0 && activeFindings[0] ? `Focus immediately on \`${activeFindings[0].filename}:${activeFindings[0].line}\` (${activeFindings[0].title}).` : 'No critical open blockers remain.'}`,
     citations,
   };
 }
