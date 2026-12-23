@@ -2,14 +2,15 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   Copy,
-  Database,
   Download,
   FileCode2,
   GitPullRequest,
   MessageSquare,
   Moon,
   RefreshCw,
+  Search,
   Send,
   Settings,
   ShieldAlert,
@@ -26,6 +27,12 @@ import { analyzePullRequest, answerPrQuestion } from '../lib/reviewAnalyzer';
 import { SAMPLE_PRS } from '../lib/samplePRs';
 import SettingsModal from './SettingsModal';
 
+const SEVERITY_LABEL = {
+  critical: 'Must Fix',
+  warning: 'Warning',
+  suggestion: 'Suggestion',
+};
+
 export default function ReviewWorkbench({
   pr,
   onSetPr,
@@ -41,11 +48,13 @@ export default function ReviewWorkbench({
   const [prUrlDraft, setPrUrlDraft] = useState(pr.htmlUrl || '');
   const [selectedFile, setSelectedFile] = useState(() => pr.files?.[0]?.filename || '');
   const [centerTab, setCenterTab] = useState('diff'); // 'diff' | 'walkthrough'
+  const [rightTab, setRightTab] = useState('issues'); // 'issues' | 'ask'
   const [sevFilter, setSevFilter] = useState('all');
   const [resolvedIds, setResolvedIds] = useState({});
+  const [exportOpen, setExportOpen] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [remoteEngine, setRemoteEngine] = useState('hybrid-local-vector');
+  const [remoteEngine, setRemoteEngine] = useState('Hybrid Local Vectors');
 
   const [qaInput, setQaInput] = useState('');
   const [qaResult, setQaResult] = useState(null);
@@ -116,7 +125,9 @@ export default function ReviewWorkbench({
       });
       if (resp.ok) {
         const data = await resp.json();
-        setRemoteEngine(data.engine || 'hybrid-local-vector');
+        setRemoteEngine(
+          data.engine === 'hybrid+pinecone' ? 'Pinecone + Local Vectors' : 'Hybrid Local Vectors'
+        );
       }
     } catch {
       // client analyzer continues seamlessly
@@ -131,7 +142,10 @@ export default function ReviewWorkbench({
     });
     navigator.clipboard.writeText(md);
     setCopiedMd(true);
-    setTimeout(() => setCopiedMd(false), 1600);
+    setTimeout(() => {
+      setCopiedMd(false);
+      setExportOpen(false);
+    }, 1200);
   };
 
   const handleDownloadMarkdown = () => {
@@ -147,128 +161,175 @@ export default function ReviewWorkbench({
     a.download = `patchlens-pr-${pr.number || 'review'}.md`;
     a.click();
     URL.revokeObjectURL(url);
+    setExportOpen(false);
   };
 
   const submitQuestion = (override = null) => {
     const text = (override ?? qaInput).trim();
     if (!text) return;
     setQaResult(answerPrQuestion(text, pr, analysis));
+    setRightTab('ask');
   };
 
-  const riskClass =
+  const riskTone =
     analysis.summary.riskScore >= 65
-      ? 'high'
+      ? 'bad'
       : analysis.summary.riskScore >= 30
-        ? 'mod'
-        : 'low';
+        ? 'warn'
+        : 'good';
 
   return (
-    <div id="workbench" className="pl-ide">
-      {/* ── Top IDE Bar ──────────────────────────────────────────────────── */}
-      <header className="pl-ide-header">
-        <div className="pl-ide-left">
-          <button type="button" className="pl-btn-outline sm" onClick={onExitToLanding}>
-            <ArrowLeft size={13} /> Overview
+    <div id="workbench" className="pl-studio">
+      {/* ── Uncluttered IDE Top Bar ────────────────────────────────────── */}
+      <header className="pl-studio-header">
+        <div className="pl-studio-hleft">
+          <button type="button" className="pl-btn-ghost sm" onClick={onExitToLanding}>
+            <ArrowLeft size={14} /> Home
           </button>
-          <span className="pl-brand" style={{ fontSize: 14 }}>
-            <GitPullRequest size={15} style={{ color: 'var(--cyan)' }} />
-            <span>{pr.repo}</span>
-            <span className="pl-tag-pill">#{pr.number}</span>
-          </span>
-        </div>
 
-        <div className="pl-ide-center">
-          <form
-            className="pl-ide-fetch-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (prUrlDraft.trim()) onLoadLivePr(prUrlDraft.trim());
+          <select
+            id="pl-pr-switcher"
+            name="prSwitcher"
+            aria-label="Switch Pull Request"
+            className="pl-studio-select"
+            value={SAMPLE_PRS.some((s) => s.id === pr.id) ? pr.id : 'custom'}
+            onChange={(e) => {
+              const found = SAMPLE_PRS.find((s) => s.id === e.target.value);
+              if (found) {
+                onSetPr(found);
+                setSelectedFile(found.files[0]?.filename || '');
+                setPrUrlDraft('');
+              }
             }}
           >
-            <input
-              id="pl-workbench-url"
-              name="workbenchPrUrl"
-              type="text"
-              value={prUrlDraft}
-              onChange={(e) => setPrUrlDraft(e.target.value)}
-              placeholder="Load GitHub PR URL or owner/repo#123"
-            />
-            <button type="submit" className="pl-btn-primary sm" disabled={liveLoading}>
-              {liveLoading ? 'Loading...' : 'Fetch PR'}
-            </button>
-          </form>
+            {!SAMPLE_PRS.some((s) => s.id === pr.id) && (
+              <option value="custom">
+                {pr.repo} #{pr.number}
+              </option>
+            )}
+            {SAMPLE_PRS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.repo.split('/')[1]} #{s.number} — {s.title.slice(0, 28)}...
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="pl-ide-right">
-          <span className={`pl-risk-pill ${riskClass}`}>
+        <form
+          className="pl-studio-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (prUrlDraft.trim()) onLoadLivePr(prUrlDraft.trim());
+          }}
+        >
+          <Search size={13} style={{ color: 'var(--text-mute)', flexShrink: 0 }} />
+          <input
+            id="pl-workbench-url"
+            name="workbenchPrUrl"
+            type="text"
+            value={prUrlDraft}
+            onChange={(e) => setPrUrlDraft(e.target.value)}
+            placeholder="Load any GitHub PR URL or owner/repo#123..."
+          />
+          <button type="submit" className="pl-btn sm" disabled={liveLoading} style={{ height: 26 }}>
+            {liveLoading ? 'Loading...' : 'Load PR'}
+          </button>
+        </form>
+
+        <div className="pl-studio-hright">
+          <span className={`pl-status-pill ${riskTone}`}>
             Risk {analysis.summary.riskScore}/100
           </span>
+
           <button
             type="button"
-            className="pl-btn-outline sm"
+            className="pl-btn-ghost sm"
             onClick={handleRunServerReview}
-            title="Re-run /api/review vector analysis"
+            title="Sync with /api/review vector index"
           >
-            <RefreshCw size={12} /> Sync Vectors
+            <RefreshCw size={13} /> Re-Scan
           </button>
-          <button type="button" className="pl-btn-outline sm" onClick={handleCopyMarkdown}>
-            {copiedMd ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copiedMd ? 'Copied MD' : 'Copy PR MD'}</span>
-          </button>
-          <button type="button" className="pl-btn-outline sm" onClick={handleDownloadMarkdown}>
-            <Download size={12} /> .md
-          </button>
+
+          <div className="pl-export-wrap">
+            <button
+              type="button"
+              className="pl-btn sm"
+              onClick={() => setExportOpen((o) => !o)}
+            >
+              Export Review <ChevronDown size={13} />
+            </button>
+            {exportOpen && (
+              <div className="pl-menu">
+                <button type="button" onClick={handleCopyMarkdown}>
+                  {copiedMd ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedMd ? 'Copied Markdown!' : 'Copy GitHub Markdown'}</span>
+                </button>
+                <button type="button" onClick={handleDownloadMarkdown}>
+                  <Download size={14} />
+                  <span>Download .md Report</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="pl-icon-btn"
             onClick={() => setSettingsOpen(true)}
-            title="Pinecone & GitHub Settings"
+            title="GitHub & Pinecone Settings"
             aria-label="Vector Settings"
           >
-            <Settings size={14} />
+            <Settings size={15} />
           </button>
           <button
             type="button"
             className="pl-icon-btn"
             onClick={onToggleTheme}
-            title="Toggle Dark / Light theme"
+            title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}
             aria-label="Toggle color theme"
           >
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
           </button>
         </div>
       </header>
 
-      {/* ── Main 3-Pane Code Review IDE ─────────────────────────────────── */}
-      <div className="pl-ide-body">
-        {/* Left Sidebar: Changed Files + Sample Presets + Vector Matches */}
-        <aside className="pl-ide-left-pane" aria-label="Changed Files and Vector Context">
-          <div className="pl-pane-box">
-            <div className="pl-pane-label">CHANGED FILES ({pr.files?.length || 0})</div>
+      {/* ── Spacious 3-Column IDE Workspace ────────────────────────────── */}
+      <div className="pl-studio-body">
+        {/* Left Sidebar: Changed Files & Context Matches */}
+        <aside className="pl-left-col" aria-label="Changed Files and Context">
+          <div>
+            <div className="pl-col-label">
+              <span>Changed Files</span>
+              <span>{pr.files?.length || 0}</span>
+            </div>
             <div style={{ display: 'grid', gap: 4 }}>
               {(pr.files || []).map((file) => {
-                const fw = analysis.summary.fileWalkthrough.find((x) => x.filename === file.filename);
+                const fw = analysis.summary.fileWalkthrough.find(
+                  (x) => x.filename === file.filename
+                );
                 return (
                   <button
                     key={file.filename}
                     type="button"
-                    className={`pl-file-btn${file.filename === activeFile?.filename ? ' is-active' : ''}`}
+                    className={`pl-file-item${
+                      file.filename === activeFile?.filename ? ' is-active' : ''
+                    }`}
                     onClick={() => {
                       setSelectedFile(file.filename);
                       setCenterTab('diff');
                     }}
                   >
                     <span className="pl-file-name">
-                      <FileCode2 size={11} style={{ marginRight: 5, verticalAlign: '-1px' }} />
+                      <FileCode2 size={12} style={{ marginRight: 6, verticalAlign: '-2px' }} />
                       {file.filename}
                     </span>
-                    <span className="pl-file-stats">
+                    <span className="pl-file-meta">
                       <span>
-                        <span className="pl-add-stat">+{file.additions}</span>{' '}
-                        <span className="pl-del-stat">-{file.deletions}</span>
+                        <span style={{ color: 'var(--good)' }}>+{file.additions}</span>{' '}
+                        <span style={{ color: 'var(--bad)' }}>-{file.deletions}</span>
                       </span>
                       {fw?.findingsCount > 0 && (
-                        <span className={`pl-sev-badge ${fw.highestSeverity}`}>
+                        <span className={`pl-status-pill ${fw.highestSeverity === 'critical' ? 'bad' : fw.highestSeverity === 'warning' ? 'warn' : 'accent'}`} style={{ padding: '1px 7px', fontSize: 11 }}>
                           {fw.findingsCount}
                         </span>
                       )}
@@ -279,108 +340,90 @@ export default function ReviewWorkbench({
             </div>
           </div>
 
-          <div className="pl-pane-box">
-            <div className="pl-pane-label">VECTOR CONTEXT INDEX</div>
-            <div style={{ display: 'grid', gap: 7 }}>
-              {(analysis.vectorTelemetry[0]?.matches || []).map((m) => (
-                <div
-                  key={m.id}
-                  style={{
-                    padding: 8,
-                    borderRadius: 7,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg-0)',
-                    fontSize: 11,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontFamily: 'var(--mono)', color: 'var(--cyan)' }}>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.source}</span>
-                    <strong>{Math.round(m.score * 100)}%</strong>
-                  </div>
-                  <div style={{ color: 'var(--text-dim)', marginTop: 4, lineHeight: 1.4 }}>{m.snippet}</div>
-                </div>
-              ))}
+          <div>
+            <div className="pl-col-label">
+              <span>Matched Repo Context</span>
+              <span>{analysis.vectorTelemetry[0]?.matches?.length || 0}</span>
             </div>
-          </div>
-
-          <div className="pl-pane-box" style={{ borderBottom: 0 }}>
-            <div className="pl-pane-label">SWITCH SAMPLE PR</div>
-            <div style={{ display: 'grid', gap: 5 }}>
-              {SAMPLE_PRS.map((sample) => (
-                <button
-                  key={sample.id}
-                  type="button"
-                  className={`pl-file-btn${sample.id === pr.id ? ' is-active' : ''}`}
-                  onClick={() => {
-                    onSetPr(sample);
-                    setSelectedFile(sample.files[0]?.filename || '');
-                    setPrUrlDraft('');
-                  }}
-                >
-                  <strong style={{ fontSize: 11.5 }}>#{sample.number} {sample.repo.split('/')[1]}</strong>
-                  <span style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>{sample.title}</span>
-                </button>
+            <div style={{ display: 'grid', gap: 8 }}>
+              {(analysis.vectorTelemetry[0]?.matches || []).map((m) => (
+                <div key={m.id} className="pl-ctx-card">
+                  <div className="pl-ctx-row">
+                    <span className="pl-ctx-path" title={m.source}>
+                      {m.source}
+                    </span>
+                    <span className="pl-ctx-score">{Math.round(m.score * 100)}%</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)', lineHeight: 1.45 }}>
+                    {m.snippet}
+                  </div>
+                </div>
               ))}
             </div>
           </div>
         </aside>
 
-        {/* Center Pane: Interactive Unified Diff + Walkthrough Tab */}
-        <main className="pl-ide-main">
-          <div className="pl-main-tabs">
-            <div className="pl-tab-group">
+        {/* Center Pane: Diff Viewer or Summary Walkthrough */}
+        <main className="pl-center-col">
+          <div className="pl-center-tabs">
+            <div className="pl-seg-tabs" role="tablist">
               <button
                 type="button"
-                className={`pl-tab-btn${centerTab === 'diff' ? ' is-active' : ''}`}
+                role="tab"
+                aria-selected={centerTab === 'diff'}
+                className={centerTab === 'diff' ? 'is-active' : ''}
                 onClick={() => setCenterTab('diff')}
               >
-                Unified Diff ({activeFile?.filename || 'none'})
+                Code Diff
               </button>
               <button
                 type="button"
-                className={`pl-tab-btn${centerTab === 'walkthrough' ? ' is-active' : ''}`}
+                role="tab"
+                aria-selected={centerTab === 'walkthrough'}
+                className={centerTab === 'walkthrough' ? 'is-active' : ''}
                 onClick={() => setCenterTab('walkthrough')}
               >
-                PR Walkthrough &amp; Summary
+                PR Summary
               </button>
             </div>
-            <div style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--text-dim)' }}>
-              Engine: <strong style={{ color: 'var(--mint)' }}>{remoteEngine}</strong>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--text-dim)' }}>
+              <GitPullRequest size={13} />
+              <span>{pr.repo} #{pr.number}</span>
+              <span>·</span>
+              <span>{remoteEngine}</span>
             </div>
           </div>
 
-          <div className="pl-diff-scroll">
-            {liveError && <div className="pl-toast">{liveError}</div>}
+          <div className="pl-center-scroll">
+            {liveError && <div className="pl-error-banner">{liveError}</div>}
 
             {centerTab === 'walkthrough' ? (
-              <div className="pl-file-card" style={{ padding: 18, display: 'grid', gap: 14 }}>
+              <div className="pl-diff-card" style={{ padding: 24, display: 'grid', gap: 18 }}>
                 <div>
-                  <span className="pl-kicker" style={{ marginBottom: 6 }}>
-                    AUTOMATED PR WALKTHROUGH
-                  </span>
-                  <h2 style={{ margin: '0 0 8px', fontSize: 19 }}>{pr.title}</h2>
-                  <p style={{ margin: 0, color: 'var(--text-dim)', lineHeight: 1.6 }}>
+                  <h2 style={{ margin: '0 0 8px', fontSize: 20 }}>{pr.title}</h2>
+                  <p style={{ margin: 0, color: 'var(--text-dim)', lineHeight: 1.65 }}>
                     {analysis.summary.overview}
                   </p>
                 </div>
 
-                <table className="pl-walk-table">
+                <table className="pl-table">
                   <thead>
                     <tr>
                       <th>File</th>
                       <th>Language</th>
-                      <th>Changes</th>
-                      <th>Assessment</th>
+                      <th>Diff Size</th>
+                      <th>Audit Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {analysis.summary.fileWalkthrough.map((fw) => (
                       <tr key={fw.filename}>
-                        <td style={{ fontFamily: 'var(--mono)' }}>{fw.filename}</td>
+                        <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>{fw.filename}</td>
                         <td>{fw.language}</td>
-                        <td style={{ fontFamily: 'var(--mono)' }}>
-                          <span className="pl-add-stat">+{fw.additions}</span>{' '}
-                          <span className="pl-del-stat">-{fw.deletions}</span>
+                        <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>
+                          <span style={{ color: 'var(--good)' }}>+{fw.additions}</span>{' '}
+                          <span style={{ color: 'var(--bad)' }}>-{fw.deletions}</span>
                         </td>
                         <td>{fw.summary}</td>
                       </tr>
@@ -390,16 +433,16 @@ export default function ReviewWorkbench({
               </div>
             ) : (
               activeFile && (
-                <div className="pl-file-card">
-                  <div className="pl-file-card-head">
+                <div className="pl-diff-card">
+                  <div className="pl-diff-card-head">
                     <span>{activeFile.filename}</span>
                     <span>
-                      <span className="pl-add-stat">+{activeFile.additions}</span>{' '}
-                      <span className="pl-del-stat">-{activeFile.deletions}</span>
+                      <span style={{ color: 'var(--good)' }}>+{activeFile.additions}</span>{' '}
+                      <span style={{ color: 'var(--bad)' }}>-{activeFile.deletions}</span>
                     </span>
                   </div>
 
-                  <div className="pl-diff-demo-code">
+                  <div className="pl-diff-body">
                     {parsedPatch.lines.map((line, lIdx) => {
                       const lineFindings =
                         line.kind === 'add' && line.newNumber
@@ -436,43 +479,51 @@ export default function ReviewWorkbench({
 
                           {lineFindings.map((f) => {
                             const isResolved = Boolean(resolvedIds[f.id]);
+                            const tone =
+                              isResolved
+                                ? 'good'
+                                : f.severity === 'critical'
+                                  ? 'bad'
+                                  : f.severity === 'warning'
+                                    ? 'warn'
+                                    : 'accent';
+
                             return (
-                              <div
-                                key={f.id}
-                                className={`pl-inline-thread is-${f.severity}${isResolved ? ' is-applied' : ''}`}
-                              >
-                                <div className="pl-thread-head">
-                                  <span className={`pl-sev-badge ${isResolved ? 'resolved' : f.severity}`}>
-                                    {isResolved ? <Check size={11} /> : <ShieldAlert size={11} />}
-                                    {f.severity} · {f.title}
+                              <div key={f.id} className="pl-comment-card">
+                                <div className="pl-comment-head">
+                                  <span className="pl-comment-title">
+                                    <span className={`pl-status-pill ${tone}`}>
+                                      {isResolved ? <Check size={12} /> : <ShieldAlert size={12} />}
+                                      {isResolved ? 'Resolved' : SEVERITY_LABEL[f.severity]}
+                                    </span>
+                                    <span>{f.title}</span>
                                   </span>
                                   {f.contextMatches?.[0] && (
-                                    <span className="pl-ctx-pill">
-                                      <Database size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                                    <span className="pl-chip" style={{ cursor: 'default' }}>
                                       {f.contextMatches[0].source} ({Math.round(f.contextMatches[0].score * 100)}%)
                                     </span>
                                   )}
                                 </div>
 
-                                <p className="pl-thread-msg">{f.message}</p>
+                                <p className="pl-comment-body">{f.message}</p>
 
                                 {f.suggestion && !isResolved && (
-                                  <div className="pl-fix-box">+ {f.suggestion}</div>
+                                  <div className="pl-suggestion-box">{f.suggestion}</div>
                                 )}
 
-                                <div className="pl-thread-actions">
+                                <div className="pl-comment-actions">
                                   {f.suggestion && !isResolved && (
                                     <button
                                       type="button"
-                                      className="pl-btn-primary sm"
+                                      className="pl-btn sm"
                                       onClick={() => handleApplyFix(f)}
                                     >
-                                      <Wrench size={12} /> Apply Fix
+                                      <Wrench size={13} /> Apply Fix
                                     </button>
                                   )}
                                   <button
                                     type="button"
-                                    className="pl-btn-outline sm"
+                                    className="pl-btn-ghost sm"
                                     onClick={() =>
                                       setResolvedIds((prev) => ({
                                         ...prev,
@@ -480,7 +531,7 @@ export default function ReviewWorkbench({
                                       }))
                                     }
                                   >
-                                    <Check size={12} /> {isResolved ? 'Reopen Thread' : 'Resolve Thread'}
+                                    <Check size={13} /> {isResolved ? 'Reopen' : 'Mark Resolved'}
                                   </button>
                                 </div>
                               </div>
@@ -496,113 +547,137 @@ export default function ReviewWorkbench({
           </div>
         </main>
 
-        {/* Right Drawer: Finding Filters & PR Context Q&A */}
-        <aside className="pl-ide-right-pane" aria-label="Findings and PR Assistant">
-          <div>
-            <div className="pl-pane-label">FINDINGS ({filteredFindings.length})</div>
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 }}>
-              {[
-                ['all', `All (${analysis.findings.length})`],
-                ['critical', `Critical (${analysis.summary.criticalCount})`],
-                ['warning', `Warn (${analysis.summary.warningCount})`],
-                ['suggestion', `Hint (${analysis.summary.suggestionCount})`],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`pl-chip${sevFilter === key ? ' is-active' : ''}`}
-                  onClick={() => setSevFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ display: 'grid', gap: 7 }}>
-              {filteredFindings.length === 0 ? (
-                <div style={{ padding: 12, borderRadius: 8, background: 'var(--mint-soft)', color: 'var(--mint)', fontSize: 12 }}>
-                  Zero matching findings — diff passes active vector rules.
-                </div>
-              ) : (
-                filteredFindings.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className="pl-finding-card"
-                    onClick={() => {
-                      setSelectedFile(f.filename);
-                      setCenterTab('diff');
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className={`pl-sev-badge ${resolvedIds[f.id] ? 'resolved' : f.severity}`}>
-                        {resolvedIds[f.id] ? 'resolved' : f.severity}
-                      </span>
-                      <span>{f.ruleId}</span>
-                    </div>
-                    <strong>{f.title}</strong>
-                    <span>{f.filename}:{f.line}</span>
-                  </button>
-                ))
-              )}
-            </div>
+        {/* Right Drawer: Cleanly Tabbed between Issues List & Ask AI */}
+        <aside className="pl-right-col" aria-label="Issues and AI Assistant">
+          <div className="pl-right-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'issues'}
+              className={rightTab === 'issues' ? 'is-active' : ''}
+              onClick={() => setRightTab('issues')}
+            >
+              Issues ({analysis.findings.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'ask'}
+              className={rightTab === 'ask' ? 'is-active' : ''}
+              onClick={() => setRightTab('ask')}
+            >
+              <MessageSquare size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
+              Ask PatchLens
+            </button>
           </div>
 
-          <div className="pl-qa-box">
-            <div className="pl-pane-label" style={{ marginBottom: 2 }}>
-              <MessageSquare size={11} style={{ marginRight: 5, verticalAlign: '-1px' }} />
-              ASK PATCHLENS ABOUT THIS PR
-            </div>
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="pl-chip"
-                onClick={() => submitQuestion('Summarize the security risks')}
-              >
-                Security risks?
-              </button>
-              <button
-                type="button"
-                className="pl-chip"
-                onClick={() => submitQuestion('Write unit test for this PR')}
-              >
-                <Sparkles size={10} style={{ marginRight: 4, verticalAlign: '-1px' }} />
-                Generate Unit Test
-              </button>
-            </div>
+          <div className="pl-right-scroll">
+            {rightTab === 'issues' ? (
+              <>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {[
+                    ['all', `All (${analysis.findings.length})`],
+                    ['critical', `Must Fix (${analysis.summary.criticalCount})`],
+                    ['warning', `Warn (${analysis.summary.warningCount})`],
+                    ['suggestion', `Hint (${analysis.summary.suggestionCount})`],
+                  ].map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`pl-chip${sevFilter === key ? ' is-active' : ''}`}
+                      onClick={() => setSevFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
 
-            <form
-              style={{ display: 'flex', gap: 6 }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                submitQuestion();
-              }}
-            >
-              <input
-                id="pl-qa-input"
-                name="prQuestion"
-                type="text"
-                value={qaInput}
-                onChange={(e) => setQaInput(e.target.value)}
-                placeholder="Ask about SQLi, N+1, tests..."
-                style={{
-                  flex: 1,
-                  height: 32,
-                  padding: '0 9px',
-                  borderRadius: 7,
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg-0)',
-                  fontSize: 12,
-                }}
-              />
-              <button type="submit" className="pl-btn-primary sm" aria-label="Ask PatchLens">
-                <Send size={12} />
-              </button>
-            </form>
+                {filteredFindings.length === 0 ? (
+                  <div className="pl-ctx-card" style={{ borderColor: 'var(--good)', color: 'var(--good)' }}>
+                    Everything looks clean — no active issues in this filter.
+                  </div>
+                ) : (
+                  filteredFindings.map((f) => {
+                    const isResolved = Boolean(resolvedIds[f.id]);
+                    const tone = isResolved
+                      ? 'good'
+                      : f.severity === 'critical'
+                        ? 'bad'
+                        : f.severity === 'warning'
+                          ? 'warn'
+                          : 'accent';
 
-            {qaResult && (
-              <div className="pl-qa-answer">
-                {qaResult.answer}
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className="pl-issue-item"
+                        onClick={() => {
+                          setSelectedFile(f.filename);
+                          setCenterTab('diff');
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className={`pl-status-pill ${tone}`} style={{ padding: '2px 8px', fontSize: 11 }}>
+                            {isResolved ? 'Resolved' : SEVERITY_LABEL[f.severity]}
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--text-mute)' }}>{f.category}</span>
+                        </div>
+                        <strong>{f.title}</strong>
+                        <small>
+                          {f.filename}:{f.line}
+                        </small>
+                      </button>
+                    );
+                  })
+                )}
+              </>
+            ) : (
+              <div className="pl-qa-panel">
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-dim)', lineHeight: 1.55 }}>
+                  Ask a question about this PR or generate regression tests grounded in your
+                  indexed repository rules.
+                </p>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="pl-chip"
+                    onClick={() => submitQuestion('Summarize the main security risks')}
+                  >
+                    Security summary
+                  </button>
+                  <button
+                    type="button"
+                    className="pl-chip"
+                    onClick={() => submitQuestion('Generate unit test for this PR')}
+                  >
+                    <Sparkles size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                    Generate Unit Test
+                  </button>
+                </div>
+
+                {qaResult && <div className="pl-qa-reply">{qaResult.answer}</div>}
+
+                <form
+                  className="pl-qa-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    submitQuestion();
+                  }}
+                >
+                  <input
+                    id="pl-qa-input"
+                    name="prQuestion"
+                    type="text"
+                    value={qaInput}
+                    onChange={(e) => setQaInput(e.target.value)}
+                    placeholder="Ask about bugs, fixes, or tests..."
+                  />
+                  <button type="submit" className="pl-btn sm" style={{ height: 38 }} aria-label="Send question">
+                    <Send size={14} />
+                  </button>
+                </form>
               </div>
             )}
           </div>

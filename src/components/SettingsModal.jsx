@@ -14,7 +14,7 @@ export default function SettingsModal({ open, config, onSave, onClose }) {
       <div className="pl-modal">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 15 }}>
-            <Database size={16} style={{ color: 'var(--cyan)' }} /> Vector &amp; GitHub Connections
+            <Database size={16} style={{ color: 'var(--accent-text)' }} /> Vector &amp; GitHub Connections
           </strong>
           <button type="button" className="pl-icon-btn" onClick={onClose} aria-label="Close modal">
             <X size={14} />
@@ -76,18 +76,18 @@ export default function SettingsModal({ open, config, onSave, onClose }) {
         </label>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <button type="button" className="pl-btn-outline sm" onClick={onClose}>
+          <button type="button" className="pl-btn-ghost sm" onClick={onClose}>
             Cancel
           </button>
           <button
             type="button"
-            className="pl-btn-primary sm"
+            className="pl-btn sm"
             onClick={() => {
               onSave({ githubToken, pineconeHost, pineconeKey, pineconeNs });
               onClose();
             }}
           >
-            Save Configuration
+            Save Settings
           </button>
         </div>
       </div>
