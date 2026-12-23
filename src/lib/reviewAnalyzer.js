@@ -279,7 +279,7 @@ export function computeLiveRiskMetrics(findings = [], resolvedIds = {}, appliedF
   );
   const riskScore = Math.min(100, rawRisk);
   const riskLabel =
-    riskScore >= 65 ? 'High Risk' : riskScore >= 30 ? 'Moderate Risk' : 'Low Risk';
+    riskScore >= 65 ? 'High Risk' : riskScore >= 25 ? 'Needs Review' : 'Ready to Merge';
 
   return {
     openFindings,
@@ -289,6 +289,69 @@ export function computeLiveRiskMetrics(findings = [], resolvedIds = {}, appliedF
     suggestionCount,
     riskScore,
     riskLabel,
+  };
+}
+
+/**
+ * Builds plain-English headline, 1-line summary breakdown, and concise status pill
+ * label from live open findings for non-expert clarity.
+ */
+export function buildPlainVerdict(metrics) {
+  const { openFindings = [], criticalCount = 0, warningCount = 0, riskScore = 0 } = metrics || {};
+
+  if (openFindings.length === 0) {
+    return {
+      pillText: 'Ready to Merge',
+      pillTone: 'safe',
+      headline: 'Ready to merge — no open issues remaining',
+      breakdown: 'All detected security, reliability, and hygiene checks are resolved.',
+    };
+  }
+
+  const labelMap = {
+    'SEC-SQLI': ['SQL Injection', 'SQL Injections'],
+    'SEC-SECRET': ['leaked API key', 'leaked API keys'],
+    'SEC-XSS': ['unsafe DOM sink', 'unsafe DOM sinks'],
+    'SEC-CORS': ['wildcard CORS header', 'wildcard CORS headers'],
+    'PERF-N1': ['sequential loop query', 'sequential loop queries'],
+    'REL-LEAK': ['uncleaned timer/listener', 'uncleaned timers/listeners'],
+    'REL-FETCH': ['unchecked fetch response', 'unchecked fetch responses'],
+    'REL-CATCH': ['silent empty catch', 'silent empty catches'],
+    'QUAL-LOG': ['debug console log', 'debug console logs'],
+    'QUAL-SUPPRESS': ['lint/TS suppression', 'lint/TS suppressions'],
+  };
+
+  const countsByRule = new Map();
+  openFindings.forEach((f) => {
+    countsByRule.set(f.ruleId, (countsByRule.get(f.ruleId) || 0) + 1);
+  });
+
+  const parts = [];
+  countsByRule.forEach((cnt, ruleId) => {
+    const pair = labelMap[ruleId];
+    if (pair) {
+      parts.push(`${cnt} ${cnt === 1 ? pair[0] : pair[1]}`);
+    } else {
+      parts.push(`${cnt} issue${cnt > 1 ? 's' : ''}`);
+    }
+  });
+
+  const breakdown = parts.slice(0, 4).join(', ');
+
+  if (criticalCount > 0 || riskScore >= 65) {
+    return {
+      pillText: `High Risk · ${criticalCount} Must Fix`,
+      pillTone: 'critical',
+      headline: `Risky to merge — ${criticalCount} security ${criticalCount === 1 ? 'issue' : 'issues'} found`,
+      breakdown,
+    };
+  }
+
+  return {
+    pillText: `Needs Review · ${openFindings.length} Open`,
+    pillTone: warningCount > 0 ? 'warning' : 'neutral',
+    headline: `Review recommended — ${openFindings.length} ${openFindings.length === 1 ? 'item' : 'items'} to check`,
+    breakdown,
   };
 }
 

@@ -3,7 +3,7 @@
 **Context-Aware AI Pull Request Code Review & Vector Indexing Engine** — inspect any live GitHub PR URL or bundled diff with hybrid 128-dim trigram + BM25 codebase retrieval, optional Pinecone integration, dynamic risk scoring, inline fix-patch application, and multi-turn Markdown Q&A inside a fixed-viewport 3-pane IDE.
 
 [![Live Demo](https://img.shields.io/badge/Live%20IDE-patchlens--two.vercel.app-111827?style=for-the-badge&logo=vercel&logoColor=white)](https://patchlens-two.vercel.app)
-[![Node Tests](https://img.shields.io/badge/Unit%20Tests-10%2F10%20Passing-059669?style=for-the-badge&logo=node.js&logoColor=white)](#verification--testing)
+[![Node Tests](https://img.shields.io/badge/Unit%20Tests-11%2F11%20Passing-059669?style=for-the-badge&logo=node.js&logoColor=white)](#verification--testing)
 [![Zero Key Baseline](https://img.shields.io/badge/Vector%20Engine-Hybrid%20Local%20%2B%20Pinecone-4f46e5?style=for-the-badge)](#architecture)
 
 ---
@@ -21,12 +21,12 @@
 | --- |
 | ![PatchLens Benchmark Carousel](docs/screenshots/benchmarks-carousel.png) |
 
-### 2. Fixed-Viewport 3-Pane Review Studio (`#workbench`)
-> Features a slim `Switch PR ▾` popover header, left-rail **Changed Files** & **Vector Context** cosine progress bars, center **Unified Diff** with collapsible inline cards (`Must Fix` expanded by default, `Warning` / `Hint` / `Resolved` slim until clicked), dynamic live **Risk Score** (`0–100`), `Sync Vectors` status feedback, and persistent multi-turn **Ask PatchLens** Markdown chat.
+### 2. Linear-Style 3-Part Review Studio (`#workbench`)
+> Built for immediate clarity: a slim 52px top bar (`Walkthrough | Diff | All Files`, PR switcher, human-readable Risk pill, and progressive-disclosure Settings), a plain-English **Top Action Card** (`Fix All Critical Issues`, **Copy Fix Prompt** for Cursor/Claude, and collapsible **Rules Used**), and a focused 2-column checklist + **Before / After** remediation pane.
 
-| Unified Diff & Live Findings (`#workbench`) | PR Walkthrough & Unit Test Generator |
+| Plain-English Walkthrough & Before/After Fix (`#workbench`) | Fixed State, Resolved History & Risk Update |
 | --- | --- |
-| ![Workbench Diff View](docs/screenshots/workbench-diff.png) | ![Workbench Walkthrough](docs/screenshots/workbench-walkthrough.png) |
+| ![Linear Workbench Walkthrough](docs/screenshots/workbench-diff.png) | ![Workbench After Fix](docs/screenshots/workbench-walkthrough.png) |
 
 ---
 
@@ -88,6 +88,6 @@ Open `http://localhost:5173` for the Landing Page or click **Open Review Studio*
 
 ```bash
 npm run lint    # ESLint (0 errors)
-npm test        # Node test runner (10/10 passing across engine, vector RAG, live metrics & API routes)
+npm test        # Node test runner (11/11 passing across engine, vector RAG, Cursor prompt, live metrics & API routes)
 npm run build   # Production Vite bundle
 ```

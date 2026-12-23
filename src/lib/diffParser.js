@@ -207,3 +207,50 @@ export function buildReviewMarkdown({ pr, summary, findings }) {
 
   return lines.join('\n');
 }
+
+/**
+ * Extracts a focused 5-10 line context window around `targetNewLine` for the
+ * Linear-style Before / After fix view without showing the entire raw file diff.
+ */
+export function extractCodeWindow(patch = '', targetNewLine = 1, radius = 3) {
+  const { lines } = parseUnifiedPatch(patch);
+  const codeLines = lines.filter((l) => l.kind !== 'hunk');
+  if (codeLines.length === 0) return [];
+
+  let targetIdx = codeLines.findIndex((l) => l.newNumber === targetNewLine);
+  if (targetIdx < 0) targetIdx = 0;
+
+  const start = Math.max(0, targetIdx - radius);
+  const end = Math.min(codeLines.length, targetIdx + radius + 1);
+  return codeLines.slice(start, end);
+}
+
+/**
+ * Generates a ready-to-paste fix prompt for Cursor, VS Code Copilot, or Claude
+ * listing exact file paths, lines, risks, and recommended replacements.
+ */
+export function buildCursorFixPrompt({ pr, openFindings = [] }) {
+  if (!openFindings.length) {
+    return `Review complete for ${pr?.repo || 'repository'} #${pr?.number || ''}: no open issues remain.`;
+  }
+
+  const lines = [
+    `Fix the following ${openFindings.length} open issue(s) found in ${pr?.repo || 'this PR'} (#${pr?.number || ''}: "${pr?.title || ''}"):`,
+    ``,
+  ];
+
+  openFindings.forEach((f, idx) => {
+    lines.push(`${idx + 1}. [${f.severity.toUpperCase()}] ${f.title} (${f.filename}:${f.line})`);
+    lines.push(`   Why it's risky: ${f.message}`);
+    if (f.codeLine) {
+      lines.push(`   Current code: \`${f.codeLine.trim()}\``);
+    }
+    if (f.suggestion) {
+      lines.push(`   Replace with:\n\`\`\`\n${f.suggestion}\n\`\`\``);
+    }
+    lines.push('');
+  });
+
+  lines.push('Keep existing behavior and tests passing. Explain each change concisely.');
+  return lines.join('\n');
+}

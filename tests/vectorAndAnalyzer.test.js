@@ -6,7 +6,12 @@ import {
   embedText,
   queryVectorIndex,
 } from '../src/lib/vectorIndex.js';
-import { analyzePullRequest, answerPrQuestion, computeLiveRiskMetrics } from '../src/lib/reviewAnalyzer.js';
+import {
+  analyzePullRequest,
+  answerPrQuestion,
+  buildPlainVerdict,
+  computeLiveRiskMetrics,
+} from '../src/lib/reviewAnalyzer.js';
 import { SAMPLE_PRS } from '../src/lib/samplePRs.js';
 
 test('embedText produces normalized vectors with high similarity for related security concepts', () => {
@@ -65,5 +70,12 @@ test('computeLiveRiskMetrics decrements open counts and riskScore as threads are
   const allCleared = computeLiveRiskMetrics(authAnalysis.findings, allResolvedMap, {});
   assert.equal(allCleared.openFindings.length, 0);
   assert.equal(allCleared.riskScore, 0);
-  assert.equal(allCleared.riskLabel, 'Low Risk');
+  assert.equal(allCleared.riskLabel, 'Ready to Merge');
+
+  const highVerdict = buildPlainVerdict(initial);
+  assert.ok(highVerdict.pillText.includes('High Risk'));
+  assert.ok(highVerdict.breakdown.includes('SQL Injection'));
+
+  const clearVerdict = buildPlainVerdict(allCleared);
+  assert.equal(clearVerdict.pillText, 'Ready to Merge');
 });

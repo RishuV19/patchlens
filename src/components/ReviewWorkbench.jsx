@@ -10,35 +10,31 @@ import {
   FileCode2,
   GitPullRequest,
   Loader2,
-  MessageSquare,
-  Moon,
   RefreshCw,
   Search,
   Send,
   Settings,
-  ShieldAlert,
+  ShieldCheck,
   Sparkles,
-  Sun,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   applySuggestedFixToPatch,
+  buildCursorFixPrompt,
   buildReviewMarkdown,
+  extractCodeWindow,
   parseUnifiedPatch,
 } from '../lib/diffParser';
 import {
   analyzePullRequest,
   answerPrQuestion,
+  buildPlainVerdict,
   computeLiveRiskMetrics,
 } from '../lib/reviewAnalyzer';
 import { SAMPLE_PRS } from '../lib/samplePRs';
 import SettingsModal from './SettingsModal';
-
-const SEVERITY_LABEL = {
-  critical: 'Must Fix',
-  warning: 'Warning',
-  suggestion: 'Hint',
-};
+import '../styles/workbenchLinear.css';
 
 export default function ReviewWorkbench({
   pr,
@@ -46,49 +42,45 @@ export default function ReviewWorkbench({
   onLoadLivePr,
   liveLoading,
   liveError,
-  theme,
-  onToggleTheme,
   config,
   onSaveConfig,
   onExitToLanding,
 }) {
+  const [viewMode, setViewMode] = useState('walkthrough'); // 'walkthrough' | 'diff' | 'files'
   const [prUrlDraft, setPrUrlDraft] = useState(pr.htmlUrl || '');
-  const [selectedFile, setSelectedFile] = useState(() => pr.files?.[0]?.filename || '');
-  const [centerTab, setCenterTab] = useState('diff'); // 'diff' | 'walkthrough'
-  const [sevFilter, setSevFilter] = useState('all');
+  const [selectedFindingId, setSelectedFindingId] = useState(null);
+  const [selectedDiffFile, setSelectedDiffFile] = useState(() => pr.files?.[0]?.filename || '');
+  const [showFullDiffForFix, setShowFullDiffForFix] = useState(false);
 
   const [resolvedIds, setResolvedIds] = useState({});
   const [appliedFixIds, setAppliedFixIds] = useState({});
-  const [expandedInlineIds, setExpandedInlineIds] = useState({});
-  const [showResolvedList, setShowResolvedList] = useState(false);
+  const [appliedHistory, setAppliedHistory] = useState([]);
+  const [showResolvedGroup, setShowResolvedGroup] = useState(false);
+  const [showRulesUsed, setShowRulesUsed] = useState(false);
+  const [showDemoTip, setShowDemoTip] = useState(true);
+  const [showAskDrawer, setShowAskDrawer] = useState(false);
 
-  const [switchPrOpen, setSwitchPrOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [copiedMd, setCopiedMd] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [credsModalOpen, setCredsModalOpen] = useState(false);
 
   const [isSyncing, setIsSyncing] = useState(false);
-  const [syncBadgeText, setSyncBadgeText] = useState('');
-  const [remoteEngine, setRemoteEngine] = useState('hybrid-local-vector');
+  const [syncEngine, setSyncEngine] = useState('hybrid-local-vector');
+  const [toastMsg, setToastMsg] = useState('');
 
-  const [highlightedLineKey, setHighlightedLineKey] = useState('');
-  const diffScrollRef = useRef(null);
-
-  // Persistent multi-turn Ask PatchLens chat state
   const [qaInput, setQaInput] = useState('');
-  const [messages, setMessages] = useState(() => [
-    {
-      id: 'welcome-msg',
-      role: 'assistant',
-      content:
-        'Ask about **security findings**, **N+1 loops**, or click **Generate Unit Test** below. Answers cite indexed codebase context.',
-    },
-  ]);
+  const [messages, setMessages] = useState([]);
   const chatBottomRef = useRef(null);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(''), 2400);
+  };
 
   const analysis = useMemo(() => analyzePullRequest(pr, pr.repoContext || []), [pr]);
 
@@ -97,116 +89,109 @@ export default function ReviewWorkbench({
     [analysis.findings, resolvedIds, appliedFixIds]
   );
 
-  const counts = useMemo(
-    () => ({
-      all: liveMetrics.openFindings.length,
-      critical: liveMetrics.criticalCount,
-      warning: liveMetrics.warningCount,
-      suggestion: liveMetrics.suggestionCount,
-      resolved: liveMetrics.resolvedFindings.length,
-    }),
-    [liveMetrics]
+  const verdict = useMemo(() => buildPlainVerdict(liveMetrics), [liveMetrics]);
+
+  const criticalOpen = useMemo(
+    () => liveMetrics.openFindings.filter((f) => f.severity === 'critical'),
+    [liveMetrics.openFindings]
+  );
+  const warnOpen = useMemo(
+    () => liveMetrics.openFindings.filter((f) => f.severity === 'warning'),
+    [liveMetrics.openFindings]
+  );
+  const hintOpen = useMemo(
+    () => liveMetrics.openFindings.filter((f) => f.severity === 'suggestion'),
+    [liveMetrics.openFindings]
   );
 
-  const filteredOpenFindings = useMemo(() => {
-    return liveMetrics.openFindings.filter((f) => {
-      if (sevFilter === 'all') return true;
-      return f.severity === sevFilter;
-    });
-  }, [liveMetrics.openFindings, sevFilter]);
-
-  const activeFilename = pr.files?.some((f) => f.filename === selectedFile)
-    ? selectedFile
-    : pr.files?.[0]?.filename || '';
-
-  const activeFile = pr.files?.find((f) => f.filename === activeFilename) || pr.files?.[0];
-  const parsedPatch = useMemo(() => parseUnifiedPatch(activeFile?.patch || ''), [activeFile]);
-
-  const activeFileFindingsByLine = useMemo(() => {
-    const map = new Map();
-    analysis.findings
-      .filter((f) => f.filename === activeFile?.filename)
-      .forEach((f) => {
-        const list = map.get(f.line) || [];
-        list.push(f);
-        map.set(f.line, list);
-      });
-    return map;
-  }, [analysis.findings, activeFile]);
-
-  const isInlineExpanded = (finding) => {
-    if (Object.prototype.hasOwnProperty.call(expandedInlineIds, finding.id)) {
-      return expandedInlineIds[finding.id];
+  const activeFinding = useMemo(() => {
+    if (selectedFindingId) {
+      const exact = analysis.findings.find((f) => f.id === selectedFindingId);
+      if (exact) return exact;
     }
-    const isResolved = Boolean(resolvedIds[finding.id] || appliedFixIds[finding.id]);
-    if (isResolved) return false;
-    return finding.severity === 'critical';
-  };
+    return liveMetrics.openFindings[0] || analysis.findings[0] || null;
+  }, [selectedFindingId, analysis.findings, liveMetrics.openFindings]);
 
-  const toggleInlineExpand = (id, currentExpanded) => {
-    setExpandedInlineIds((prev) => ({ ...prev, [id]: !currentExpanded }));
-  };
+  const uniqueRulesUsed = useMemo(() => {
+    const seen = new Map();
+    analysis.vectorTelemetry.forEach((vt) => {
+      (vt.matches || []).forEach((m) => {
+        if (m.kind !== 'pr-file' && !seen.has(m.source)) {
+          seen.set(m.source, m);
+        }
+      });
+    });
+    return Array.from(seen.values());
+  }, [analysis.vectorTelemetry]);
+
+  const resolvedList = useMemo(() => {
+    const seenIds = new Set();
+    const list = [];
+    [...liveMetrics.resolvedFindings, ...appliedHistory].forEach((item) => {
+      if (!seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        list.push(item);
+      }
+    });
+    return list;
+  }, [liveMetrics.resolvedFindings, appliedHistory]);
+
+  const isSamplePr = SAMPLE_PRS.some((s) => s.id === pr.id);
 
   const handleApplyFix = (finding) => {
-    if (!finding.suggestion) return;
+    if (!finding || typeof finding.suggestion !== 'string') return;
     const nextFiles = (pr.files || []).map((f) => {
       if (f.filename !== finding.filename) return f;
       return {
         ...f,
-        patch: applySuggestedFixToPatch(f.patch, finding.line, finding.suggestion),
+        patch: applySuggestedFixToPatch(f.patch, finding.line, finding.suggestion || '// Removed unsafe line'),
       };
     });
     setAppliedFixIds((prev) => ({ ...prev, [finding.id]: true }));
-    setExpandedInlineIds((prev) => ({ ...prev, [finding.id]: false }));
+    setAppliedHistory((prev) => (prev.some((x) => x.id === finding.id) ? prev : [...prev, finding]));
     onSetPr({ ...pr, files: nextFiles });
+    showToast(`Applied fix to ${finding.filename}:${finding.line}`);
   };
 
-  const handleRunServerReview = async () => {
-    if (isSyncing) return;
-    setIsSyncing(true);
-    setSyncBadgeText('');
-    try {
-      const resp = await fetch('/api/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pr,
-          pinecone: config.pineconeKey
-            ? {
-                host: config.pineconeHost,
-                apiKey: config.pineconeKey,
-                namespace: config.pineconeNs || 'default',
-              }
-            : undefined,
-        }),
+  const handleFixAllCritical = () => {
+    if (criticalOpen.length === 0) return;
+    let nextFiles = [...(pr.files || [])];
+    const nextApplied = { ...appliedFixIds };
+
+    criticalOpen.forEach((finding) => {
+      nextFiles = nextFiles.map((f) => {
+        if (f.filename !== finding.filename) return f;
+        return {
+          ...f,
+          patch: applySuggestedFixToPatch(
+            f.patch,
+            finding.line,
+            finding.suggestion || '// Replaced unsafe code'
+          ),
+        };
       });
-      if (resp.ok) {
-        const data = await resp.json();
-        setRemoteEngine(data.engine || 'hybrid-local-vector');
-        const rulesMatched = data.vectorTelemetry?.[0]?.matches?.length || 3;
-        setSyncBadgeText(`Synced ${rulesMatched} rules`);
-      } else {
-        setSyncBadgeText('Synced local index');
-      }
-    } catch {
-      setSyncBadgeText('Synced local index');
-    } finally {
-      setIsSyncing(false);
-      window.setTimeout(() => setSyncBadgeText(''), 2600);
-    }
+      nextApplied[finding.id] = true;
+    });
+
+    setAppliedFixIds(nextApplied);
+    setAppliedHistory((prev) => {
+      const ids = new Set(prev.map((x) => x.id));
+      return [...prev, ...criticalOpen.filter((f) => !ids.has(f.id))];
+    });
+    onSetPr({ ...pr, files: nextFiles });
+    showToast(`Fixed ${criticalOpen.length} critical issue${criticalOpen.length > 1 ? 's' : ''}`);
   };
 
-  const jumpToFinding = (finding) => {
-    setSelectedFile(finding.filename);
-    setCenterTab('diff');
-    setExpandedInlineIds((prev) => ({ ...prev, [finding.id]: true }));
-    const key = `${finding.filename}:${finding.line}`;
-    setHighlightedLineKey(key);
-    window.setTimeout(() => {
-      const el = diffScrollRef.current?.querySelector(`[data-line-key="${CSS.escape(key)}"]`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 60);
-    window.setTimeout(() => setHighlightedLineKey(''), 1800);
+  const handleCopyFixPrompt = () => {
+    const prompt = buildCursorFixPrompt({ pr, openFindings: liveMetrics.openFindings });
+    navigator.clipboard.writeText(prompt);
+    showToast('Copied fix prompt for Cursor, VS Code & Claude');
+  };
+
+  const handleCopySnippet = (finding) => {
+    if (!finding?.suggestion) return;
+    navigator.clipboard.writeText(finding.suggestion);
+    showToast('Copied safe code snippet');
   };
 
   const handleCopyMarkdown = () => {
@@ -220,11 +205,8 @@ export default function ReviewWorkbench({
       findings: liveMetrics.openFindings,
     });
     navigator.clipboard.writeText(md);
-    setCopiedMd(true);
-    setTimeout(() => {
-      setCopiedMd(false);
-      setExportOpen(false);
-    }, 1200);
+    setExportOpen(false);
+    showToast('Copied GitHub PR review Markdown');
   };
 
   const handleDownloadMarkdown = () => {
@@ -247,65 +229,123 @@ export default function ReviewWorkbench({
     setExportOpen(false);
   };
 
-  const submitQuestion = (override = null) => {
-    const text = (override ?? qaInput).trim();
-    if (!text) return;
+  const handleSyncVectors = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    try {
+      const resp = await fetch('/api/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pr,
+          pinecone: config.pineconeKey
+            ? {
+                host: config.pineconeHost,
+                apiKey: config.pineconeKey,
+                namespace: config.pineconeNs || 'default',
+              }
+            : undefined,
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        setSyncEngine(data.engine || 'hybrid-local-vector');
+        showToast(`Synced ${uniqueRulesUsed.length} repository rules`);
+      } else {
+        showToast('Synced local repository rules');
+      }
+    } catch {
+      showToast('Synced local repository rules');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleAsk = (override = null) => {
+    const q = (override ?? qaInput).trim();
+    if (!q) return;
     if (!override) setQaInput('');
-    const res = answerPrQuestion(text, pr, analysis, liveMetrics);
+    const res = answerPrQuestion(q, pr, analysis, liveMetrics);
     const ts = Date.now();
     setMessages((prev) => [
       ...prev,
-      { id: `u-${ts}`, role: 'user', content: text },
-      { id: `a-${ts}`, role: 'assistant', content: res.answer, citations: res.citations },
+      { id: `u-${ts}`, role: 'user', content: q },
+      { id: `a-${ts}`, role: 'assistant', content: res.answer },
     ]);
   };
 
-  const riskTone =
-    liveMetrics.riskScore >= 65 ? 'bad' : liveMetrics.riskScore >= 30 ? 'warn' : 'good';
+  const activeFileObj = activeFinding
+    ? pr.files?.find((f) => f.filename === activeFinding.filename)
+    : pr.files?.[0];
+
+  const focusedWindow = useMemo(() => {
+    if (!activeFileObj || !activeFinding) return [];
+    return extractCodeWindow(activeFileObj.patch, activeFinding.line, 3);
+  }, [activeFileObj, activeFinding]);
+
+  const fullFileParsed = useMemo(
+    () => parseUnifiedPatch(activeFileObj?.patch || ''),
+    [activeFileObj]
+  );
+
+  const isFindingResolved = Boolean(
+    activeFinding && (resolvedIds[activeFinding.id] || appliedFixIds[activeFinding.id])
+  );
+
+  const diffTabFile =
+    pr.files?.find((f) => f.filename === selectedDiffFile) || pr.files?.[0] || null;
+  const diffTabParsed = useMemo(
+    () => parseUnifiedPatch(diffTabFile?.patch || ''),
+    [diffTabFile]
+  );
 
   return (
-    <div id="workbench" className="pl-studio">
-      {/* ── Slim, Non-Overflowing Top Bar ──────────────────────────────── */}
-      <header className="pl-studio-header">
-        <div className="pl-studio-hleft">
-          <button type="button" className="pl-btn-ghost sm" onClick={onExitToLanding}>
+    <div id="workbench" className="pl-wb">
+      {/* ── 1. Slim Top Navigation Bar (~52px) ────────────────────────── */}
+      <header className="pl-wb-nav">
+        <div className="pl-wb-nav-left">
+          <button type="button" className="pl-wb-back" onClick={onExitToLanding}>
             <ArrowLeft size={14} /> Overview
           </button>
 
-          <span className="pl-header-sep" aria-hidden="true" />
+          <span className="pl-wb-sep" aria-hidden="true" />
 
-          <div className="pl-pr-title-group">
-            <GitPullRequest size={14} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
-            <span className="pl-pr-repo-name">{pr.repo}</span>
-            <span className="pl-pr-num-badge">#{pr.number}</span>
-          </div>
+          <span className="pl-wb-brand">
+            <GitPullRequest size={15} />
+            <span>PatchLens</span>
+          </span>
 
-          <div className="pl-popover-wrap">
+          {/* PR Switcher Dropdown + GitHub URL Loader */}
+          <div className="pl-wb-pop-wrap">
             <button
               type="button"
-              className="pl-btn-ghost sm"
+              className="pl-wb-switcher-btn"
               onClick={() => {
-                setSwitchPrOpen((o) => !o);
+                setSwitcherOpen((o) => !o);
+                setSettingsMenuOpen(false);
                 setExportOpen(false);
               }}
             >
-              Switch PR <ChevronDown size={13} />
+              <span>
+                {pr.repo} #{pr.number}
+              </span>
+              <ChevronDown size={13} />
             </button>
 
-            {switchPrOpen && (
-              <div className="pl-popover" role="dialog" aria-label="Switch or Load Pull Request">
-                <div className="pl-popover-label">LOAD GITHUB PR URL</div>
+            {switcherOpen && (
+              <div className="pl-wb-popover left" role="dialog" aria-label="Switch Pull Request">
+                <div className="pl-wb-pop-label">Load any GitHub PR</div>
                 <form
-                  className="pl-popover-form"
+                  className="pl-wb-pop-form"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (prUrlDraft.trim()) {
-                      setSwitchPrOpen(false);
+                      setSwitcherOpen(false);
                       onLoadLivePr(prUrlDraft.trim());
                     }
                   }}
                 >
-                  <Search size={13} style={{ color: 'var(--text-mute)', flexShrink: 0 }} />
+                  <Search size={13} style={{ color: 'var(--wb-mute2)', flexShrink: 0 }} />
                   <input
                     id="pl-workbench-url"
                     name="workbenchPrUrl"
@@ -314,15 +354,15 @@ export default function ReviewWorkbench({
                     onChange={(e) => setPrUrlDraft(e.target.value)}
                     placeholder="owner/repo#123 or GitHub PR URL"
                   />
-                  <button type="submit" className="pl-btn sm" disabled={liveLoading}>
+                  <button type="submit" className="pl-wb-btn-primary sm" disabled={liveLoading}>
                     {liveLoading ? '...' : 'Load'}
                   </button>
                 </form>
 
-                <div className="pl-popover-label" style={{ marginTop: 8 }}>
-                  SAMPLE PULL REQUESTS
+                <div className="pl-wb-pop-label" style={{ marginTop: 4 }}>
+                  Sample Pull Requests
                 </div>
-                <div className="pl-popover-list">
+                <div className="pl-wb-pop-list">
                   {SAMPLE_PRS.map((sample) => (
                     <button
                       key={sample.id}
@@ -330,11 +370,13 @@ export default function ReviewWorkbench({
                       className={sample.id === pr.id ? 'is-active' : ''}
                       onClick={() => {
                         onSetPr(sample);
-                        setSelectedFile(sample.files[0]?.filename || '');
+                        setSelectedFindingId(null);
+                        setSelectedDiffFile(sample.files[0]?.filename || '');
                         setResolvedIds({});
                         setAppliedFixIds({});
-                        setExpandedInlineIds({});
-                        setSwitchPrOpen(false);
+                        setAppliedHistory([]);
+                        setShowFullDiffForFix(false);
+                        setSwitcherOpen(false);
                       }}
                     >
                       <strong>
@@ -349,568 +391,708 @@ export default function ReviewWorkbench({
           </div>
         </div>
 
-        <div className="pl-studio-hright">
-          <span className={`pl-status-pill ${riskTone}`}>
-            Risk {liveMetrics.riskScore}/100
-          </span>
-
+        {/* Center Minimal View Toggle (Defaults to Walkthrough) */}
+        <div className="pl-wb-seg" role="tablist" aria-label="Workbench view">
           <button
             type="button"
-            className="pl-btn-ghost sm"
-            disabled={isSyncing}
-            onClick={handleRunServerReview}
-            title="Re-sync embeddings and rules via /api/review"
+            role="tab"
+            aria-selected={viewMode === 'walkthrough'}
+            className={viewMode === 'walkthrough' ? 'is-active' : ''}
+            onClick={() => setViewMode('walkthrough')}
           >
-            {isSyncing ? (
-              <>
-                <Loader2 size={13} className="pl-spin" /> Syncing...
-              </>
-            ) : syncBadgeText ? (
-              <>
-                <Check size={13} style={{ color: 'var(--good)' }} /> {syncBadgeText}
-              </>
-            ) : (
-              <>
-                <RefreshCw size={13} /> Sync Vectors
-              </>
-            )}
+            Walkthrough
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'diff'}
+            className={viewMode === 'diff' ? 'is-active' : ''}
+            onClick={() => setViewMode('diff')}
+          >
+            Diff
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'files'}
+            className={viewMode === 'files' ? 'is-active' : ''}
+            onClick={() => setViewMode('files')}
+          >
+            All Files
+          </button>
+        </div>
 
-          <div className="pl-popover-wrap">
+        {/* Right: Human-Readable Risk Pill, Settings Popover, Export */}
+        <div className="pl-wb-nav-right">
+          <span className={`pl-wb-pill ${verdict.pillTone}`}>{verdict.pillText}</span>
+
+          <div className="pl-wb-pop-wrap">
             <button
               type="button"
-              className="pl-btn sm"
+              className="pl-wb-icon-btn"
+              onClick={() => {
+                setSettingsMenuOpen((o) => !o);
+                setSwitcherOpen(false);
+                setExportOpen(false);
+              }}
+              title="Settings & Engine Sync"
+              aria-label="Workspace Settings"
+            >
+              <Settings size={14} />
+            </button>
+
+            {settingsMenuOpen && (
+              <div className="pl-wb-popover" role="dialog" aria-label="Workspace Settings Menu">
+                <div className="pl-wb-pop-label">Workspace Settings</div>
+                <div style={{ fontSize: 12, color: 'var(--wb-muted)' }}>
+                  Active engine: <code style={{ color: 'var(--wb-text)' }}>{syncEngine}</code>
+                </div>
+                <button
+                  type="button"
+                  className="pl-wb-btn-sec sm"
+                  disabled={isSyncing}
+                  onClick={handleSyncVectors}
+                >
+                  {isSyncing ? <Loader2 size={13} /> : <RefreshCw size={13} />}
+                  <span>{isSyncing ? 'Syncing Rules...' : 'Sync Vectors & Rules'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pl-wb-menu-item"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
+                    setCredsModalOpen(true);
+                  }}
+                >
+                  <Settings size={13} />
+                  <span>GitHub &amp; Pinecone Keys...</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="pl-wb-pop-wrap">
+            <button
+              type="button"
+              className="pl-wb-btn-sec sm"
               onClick={() => {
                 setExportOpen((o) => !o);
-                setSwitchPrOpen(false);
+                setSwitcherOpen(false);
+                setSettingsMenuOpen(false);
               }}
             >
-              {copiedMd ? '✓ Copied MD' : 'Export'} <ChevronDown size={13} />
+              Export <ChevronDown size={13} />
             </button>
+
             {exportOpen && (
-              <div className="pl-menu">
-                <button type="button" onClick={handleCopyMarkdown}>
-                  {copiedMd ? <Check size={14} /> : <Copy size={14} />}
-                  <span>{copiedMd ? 'Copied Markdown!' : 'Copy GitHub Markdown'}</span>
+              <div className="pl-wb-popover" style={{ width: 230 }}>
+                <button type="button" className="pl-wb-menu-item" onClick={handleCopyFixPrompt}>
+                  <Sparkles size={13} />
+                  <span>Copy Fix Prompt</span>
                 </button>
-                <button type="button" onClick={handleDownloadMarkdown}>
-                  <Download size={14} />
+                <button type="button" className="pl-wb-menu-item" onClick={handleCopyMarkdown}>
+                  <Copy size={13} />
+                  <span>Copy GitHub Markdown</span>
+                </button>
+                <button type="button" className="pl-wb-menu-item" onClick={handleDownloadMarkdown}>
+                  <Download size={13} />
                   <span>Download .md Report</span>
                 </button>
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            className="pl-icon-btn"
-            onClick={() => setSettingsOpen(true)}
-            title="GitHub & Pinecone Settings"
-            aria-label="Vector Settings"
-          >
-            <Settings size={14} />
-          </button>
-          <button
-            type="button"
-            className="pl-icon-btn"
-            onClick={onToggleTheme}
-            title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}
-            aria-label="Toggle color theme"
-          >
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
         </div>
       </header>
 
-      {/* ── Fixed-Viewport 3-Pane Body ──────────────────────────────────── */}
-      <div className="pl-studio-body">
-        {/* LEFT RAIL: Changed Files + Vector Context Progress Bars */}
-        <aside className="pl-left-col" aria-label="Changed Files and Vector Context">
-          <div>
-            <div className="pl-col-label">
-              <span>Changed Files</span>
-              <span>{pr.files?.length || 0}</span>
+      {/* ── Main Workspace Body ────────────────────────────────────────── */}
+      <main className="pl-wb-main">
+        <div className="pl-wb-shell">
+          {liveError && (
+            <div className="pl-wb-tip" style={{ borderColor: 'rgba(239,68,68,0.35)', color: '#ef4444' }}>
+              <span>{liveError}</span>
             </div>
-            <div style={{ display: 'grid', gap: 4 }}>
-              {(pr.files || []).map((file) => {
-                const openInFile = liveMetrics.openFindings.filter(
-                  (f) => f.filename === file.filename
-                );
-                const topSev = openInFile[0]?.severity;
-                return (
+          )}
+
+          {viewMode === 'walkthrough' && (
+            <>
+              {isSamplePr && showDemoTip && (
+                <div className="pl-wb-tip">
+                  <span>
+                    Tip: Click <strong>Apply Fix</strong> on the leaked API key or SQL injection
+                    below to watch your Risk status update live.
+                  </span>
                   <button
-                    key={file.filename}
                     type="button"
-                    className={`pl-file-item${
-                      file.filename === activeFile?.filename ? ' is-active' : ''
-                    }`}
-                    onClick={() => {
-                      setSelectedFile(file.filename);
-                      setCenterTab('diff');
-                    }}
+                    onClick={() => setShowDemoTip(false)}
+                    aria-label="Dismiss tip"
                   >
-                    <span className="pl-file-name">
-                      <FileCode2 size={12} style={{ marginRight: 6, verticalAlign: '-2px' }} />
-                      {file.filename}
-                    </span>
-                    <span className="pl-file-meta">
-                      <span>
-                        <span style={{ color: 'var(--good)' }}>+{file.additions}</span>{' '}
-                        <span style={{ color: 'var(--bad)' }}>-{file.deletions}</span>
-                      </span>
-                      {openInFile.length > 0 && (
-                        <span
-                          className={`pl-status-pill ${
-                            topSev === 'critical' ? 'bad' : topSev === 'warning' ? 'warn' : 'accent'
-                          }`}
-                          style={{ padding: '1px 7px', fontSize: 11 }}
-                        >
-                          {openInFile.length}
-                        </span>
-                      )}
-                    </span>
+                    <X size={14} />
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <div className="pl-col-label">
-              <span>Vector Context</span>
-              <span>{analysis.vectorTelemetry[0]?.matches?.length || 0}</span>
-            </div>
-            <div style={{ display: 'grid', gap: 8 }}>
-              {(analysis.vectorTelemetry[0]?.matches || []).map((m) => {
-                const pct = Math.round(m.score * 100);
-                return (
-                  <div key={m.id} className="pl-ctx-card">
-                    <div className="pl-ctx-row">
-                      <span className="pl-ctx-path" title={m.source}>
-                        {m.source}
-                      </span>
-                      <span className="pl-ctx-score">{pct}%</span>
-                    </div>
-                    <div className="pl-ctx-bar" aria-hidden="true">
-                      <span style={{ width: `${Math.max(8, pct)}%` }} />
-                    </div>
-                    <div className="pl-ctx-snippet">{m.snippet}</div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </aside>
-
-        {/* CENTER PANE: Unified Diff Front & Center + PR Walkthrough */}
-        <main className="pl-center-col">
-          <div className="pl-center-tabs">
-            <div className="pl-seg-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={centerTab === 'diff'}
-                className={centerTab === 'diff' ? 'is-active' : ''}
-                onClick={() => setCenterTab('diff')}
-              >
-                Unified Diff
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={centerTab === 'walkthrough'}
-                className={centerTab === 'walkthrough' ? 'is-active' : ''}
-                onClick={() => setCenterTab('walkthrough')}
-              >
-                PR Walkthrough
-              </button>
-            </div>
-
-            <div className="pl-engine-meta">
-              <span>Engine:</span>
-              <code>{remoteEngine}</code>
-            </div>
-          </div>
-
-          <div ref={diffScrollRef} className="pl-center-scroll">
-            {liveError && <div className="pl-error-banner">{liveError}</div>}
-
-            {centerTab === 'walkthrough' ? (
-              <div className="pl-diff-card" style={{ padding: 24, display: 'grid', gap: 18 }}>
-                <div className="pl-min0">
-                  <h2 style={{ margin: '0 0 8px', fontSize: 20 }} className="pl-wrap-text">
-                    {pr.title}
-                  </h2>
-                  <p
-                    style={{ margin: 0, color: 'var(--text-dim)', lineHeight: 1.65 }}
-                    className="pl-wrap-text"
-                  >
-                    Inspected {analysis.summary.filesChanged} file
-                    {analysis.summary.filesChanged !== 1 ? 's' : ''} (+{analysis.summary.additions}{' '}
-                    / -{analysis.summary.deletions} lines). Open blockers:{' '}
-                    <strong>{counts.critical} Must Fix</strong>,{' '}
-                    <strong>{counts.warning} Warnings</strong>,{' '}
-                    <strong>{counts.suggestion} Hints</strong> ({counts.resolved} resolved).
-                  </p>
                 </div>
-
-                <table className="pl-table">
-                  <thead>
-                    <tr>
-                      <th>File</th>
-                      <th>Language</th>
-                      <th>Diff Size</th>
-                      <th>Open Issues</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analysis.summary.fileWalkthrough.map((fw) => {
-                      const openCount = liveMetrics.openFindings.filter(
-                        (f) => f.filename === fw.filename
-                      ).length;
-                      return (
-                        <tr key={fw.filename}>
-                          <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>{fw.filename}</td>
-                          <td>{fw.language}</td>
-                          <td style={{ fontFamily: 'var(--mono)', fontSize: 12.5 }}>
-                            <span style={{ color: 'var(--good)' }}>+{fw.additions}</span>{' '}
-                            <span style={{ color: 'var(--bad)' }}>-{fw.deletions}</span>
-                          </td>
-                          <td className="pl-wrap-text">
-                            {openCount === 0
-                              ? 'Clean — all findings resolved or none detected'
-                              : `${openCount} open (${fw.summary})`}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              activeFile && (
-                <div className="pl-diff-card">
-                  <div className="pl-diff-card-head">
-                    <span className="pl-wrap-text">{activeFile.filename}</span>
-                    <span>
-                      <span style={{ color: 'var(--good)' }}>+{activeFile.additions}</span>{' '}
-                      <span style={{ color: 'var(--bad)' }}>-{activeFile.deletions}</span>
-                    </span>
-                  </div>
-
-                  <div className="pl-diff-body">
-                    {parsedPatch.lines.map((line, lIdx) => {
-                      const lineFindings =
-                        line.kind === 'add' && line.newNumber
-                          ? activeFileFindingsByLine.get(line.newNumber) || []
-                          : [];
-                      const lineKey = line.newNumber
-                        ? `${activeFile.filename}:${line.newNumber}`
-                        : '';
-                      const isFlashing = Boolean(lineKey && highlightedLineKey === lineKey);
-
-                      return (
-                        <div key={`${activeFile.filename}-${lIdx}`} data-line-key={lineKey || undefined}>
-                          <div
-                            className={`pl-code-row${
-                              line.kind === 'add'
-                                ? ' is-add'
-                                : line.kind === 'del'
-                                  ? ' is-del'
-                                  : line.kind === 'hunk'
-                                    ? ' is-hunk'
-                                    : ''
-                            }${isFlashing ? ' is-flash' : ''}`}
-                          >
-                            <span className="pl-code-ln">
-                              {line.newNumber ?? line.oldNumber ?? '..'}
-                            </span>
-                            <span className="pl-code-sign">
-                              {line.kind === 'add'
-                                ? '+'
-                                : line.kind === 'del'
-                                  ? '-'
-                                  : line.kind === 'hunk'
-                                    ? '@@'
-                                    : ' '}
-                            </span>
-                            <span className="pl-code-text">{line.content}</span>
-                          </div>
-
-                          {lineFindings.map((f) => {
-                            const isResolved = Boolean(resolvedIds[f.id] || appliedFixIds[f.id]);
-                            const expanded = isInlineExpanded(f);
-                            const tone = isResolved
-                              ? 'good'
-                              : f.severity === 'critical'
-                                ? 'bad'
-                                : f.severity === 'warning'
-                                  ? 'warn'
-                                  : 'accent';
-
-                            if (!expanded) {
-                              return (
-                                <button
-                                  key={f.id}
-                                  type="button"
-                                  className="pl-inline-slim"
-                                  onClick={() => toggleInlineExpand(f.id, false)}
-                                >
-                                  <span
-                                    className={`pl-status-pill ${tone}`}
-                                    style={{ padding: '2px 8px', fontSize: 11 }}
-                                  >
-                                    {isResolved ? <Check size={11} /> : null}
-                                    {isResolved ? 'Resolved' : SEVERITY_LABEL[f.severity]}
-                                  </span>
-                                  <span className="pl-slim-title">{f.title}</span>
-                                  <span className="pl-slim-chevron">
-                                    Expand <ChevronRight size={13} />
-                                  </span>
-                                </button>
-                              );
-                            }
-
-                            return (
-                              <div key={f.id} className="pl-comment-card">
-                                <div className="pl-comment-head">
-                                  <span className="pl-comment-title pl-wrap-text">
-                                    <span className={`pl-status-pill ${tone}`}>
-                                      {isResolved ? <Check size={12} /> : <ShieldAlert size={12} />}
-                                      {isResolved ? 'Resolved' : SEVERITY_LABEL[f.severity]}
-                                    </span>
-                                    <span>{f.title}</span>
-                                  </span>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                    {f.contextMatches?.[0] && (
-                                      <span className="pl-chip" style={{ cursor: 'default' }}>
-                                        {f.contextMatches[0].source} (
-                                        {Math.round(f.contextMatches[0].score * 100)}%)
-                                      </span>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className="pl-chip"
-                                      onClick={() => toggleInlineExpand(f.id, true)}
-                                    >
-                                      Collapse
-                                    </button>
-                                  </div>
-                                </div>
-
-                                <p className="pl-comment-body pl-wrap-text">{f.message}</p>
-
-                                {f.suggestion && !isResolved && (
-                                  <div className="pl-suggestion-box">{f.suggestion}</div>
-                                )}
-
-                                <div className="pl-comment-actions">
-                                  {f.suggestion && !isResolved && (
-                                    <button
-                                      type="button"
-                                      className="pl-btn sm"
-                                      onClick={() => handleApplyFix(f)}
-                                    >
-                                      <Wrench size={13} /> Apply Fix
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="pl-btn-ghost sm"
-                                    onClick={() =>
-                                      setResolvedIds((prev) => ({
-                                        ...prev,
-                                        [f.id]: !prev[f.id],
-                                      }))
-                                    }
-                                  >
-                                    <Check size={13} />{' '}
-                                    {isResolved ? 'Reopen Thread' : 'Resolve Thread'}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )
-            )}
-          </div>
-        </main>
-
-        {/* RIGHT PANE: Open Findings List (Top 58%) + Persistent Ask PatchLens Chat (Bottom 42%) */}
-        <aside className="pl-right-col" aria-label="Findings and Ask PatchLens">
-          {/* Top Findings Section */}
-          <div className="pl-right-findings">
-            <div className="pl-col-label" style={{ marginBottom: 8 }}>
-              <span>OPEN FINDINGS ({counts.all})</span>
-              {counts.resolved > 0 && (
-                <button
-                  type="button"
-                  className="pl-link-btn"
-                  onClick={() => setShowResolvedList((v) => !v)}
-                >
-                  {showResolvedList ? `Hide Resolved (${counts.resolved})` : `Resolved (${counts.resolved})`}
-                </button>
               )}
-            </div>
 
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 }}>
-              {[
-                ['all', `Open (${counts.all})`],
-                ['critical', `Must Fix (${counts.critical})`],
-                ['warning', `Warn (${counts.warning})`],
-                ['suggestion', `Hint (${counts.suggestion})`],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`pl-chip${sevFilter === key ? ' is-active' : ''}`}
-                  onClick={() => setSevFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+              {/* ── 2. Top Action Card (Plain-English Verdict + CTAs) ──── */}
+              <section className="pl-wb-verdict-card" aria-label="Pull Request Verdict">
+                <div className="pl-wb-verdict-row">
+                  <div className="pl-wb-verdict-copy">
+                    <h1>{verdict.headline}</h1>
+                    <p>{verdict.breakdown}</p>
+                  </div>
 
-            <div style={{ display: 'grid', gap: 7 }}>
-              {filteredOpenFindings.length === 0 ? (
-                <div className="pl-ctx-card" style={{ borderColor: 'var(--good)', color: 'var(--good)' }}>
-                  {counts.all === 0
-                    ? 'All findings resolved — PR risk cleared to 0/100.'
-                    : 'No open issues in this severity filter.'}
-                </div>
-              ) : (
-                filteredOpenFindings.map((f) => {
-                  const tone =
-                    f.severity === 'critical' ? 'bad' : f.severity === 'warning' ? 'warn' : 'accent';
-                  return (
+                  <div className="pl-wb-verdict-actions">
                     <button
-                      key={f.id}
                       type="button"
-                      className="pl-issue-item"
-                      onClick={() => jumpToFinding(f)}
+                      className="pl-wb-btn-sec sm"
+                      onClick={() => setShowRulesUsed((v) => !v)}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span
-                          className={`pl-status-pill ${tone}`}
-                          style={{ padding: '2px 7px', fontSize: 10.5 }}
-                        >
-                          {SEVERITY_LABEL[f.severity]}
-                        </span>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-mute)' }}>{f.category}</span>
-                      </div>
-                      <strong className="pl-wrap-text">{f.title}</strong>
-                      <small className="pl-wrap-text">
-                        {f.filename}:{f.line}
-                      </small>
+                      <span>Rules Used ({uniqueRulesUsed.length})</span>
+                      {showRulesUsed ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                     </button>
-                  );
-                })
-              )}
 
-              {showResolvedList && liveMetrics.resolvedFindings.length > 0 && (
-                <div style={{ marginTop: 6, display: 'grid', gap: 6 }}>
-                  <div className="pl-col-label" style={{ marginBottom: 2 }}>
-                    <span>RESOLVED ({counts.resolved})</span>
-                  </div>
-                  {liveMetrics.resolvedFindings.map((f) => (
                     <button
-                      key={f.id}
                       type="button"
-                      className="pl-issue-item is-resolved"
-                      onClick={() => jumpToFinding(f)}
+                      className="pl-wb-btn-sec"
+                      onClick={handleCopyFixPrompt}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span className="pl-status-pill good" style={{ padding: '2px 7px', fontSize: 10.5 }}>
-                          ✓ Resolved
-                        </span>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-mute)' }}>{f.category}</span>
+                      <Copy size={14} /> Copy Fix Prompt
+                    </button>
+
+                    {criticalOpen.length > 0 ? (
+                      <button
+                        type="button"
+                        className="pl-wb-btn-primary"
+                        onClick={handleFixAllCritical}
+                      >
+                        <Wrench size={14} /> Fix All Critical Issues
+                      </button>
+                    ) : liveMetrics.openFindings.length > 0 ? (
+                      <button
+                        type="button"
+                        className="pl-wb-btn-primary"
+                        onClick={() => setSelectedFindingId(liveMetrics.openFindings[0].id)}
+                      >
+                        Walk Me Through Fixes
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="pl-wb-btn-primary"
+                        onClick={handleCopyMarkdown}
+                      >
+                        <Check size={14} /> Copy Summary
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showRulesUsed && (
+                  <div className="pl-wb-rules-drawer">
+                    {uniqueRulesUsed.map((rule) => (
+                      <div key={rule.id} className="pl-wb-rule-item">
+                        <code>{rule.source}</code>
+                        <span>{rule.snippet}</span>
                       </div>
-                      <strong className="pl-wrap-text">{f.title}</strong>
-                      <small className="pl-wrap-text">
-                        {f.filename}:{f.line}
-                      </small>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* ── 3. Two-Column Split Below Action Card ──────────────── */}
+              <div className="pl-wb-split">
+                {/* Left Sidebar (~300px Checklist grouped by Must Fix / Warn / Hint) */}
+                <aside className="pl-wb-checklist" aria-label="Checklist of findings">
+                  <div className="pl-wb-checklist-scroll">
+                    {[
+                      ['Must Fix', criticalOpen, 'critical'],
+                      ['Warn', warnOpen, 'warning'],
+                      ['Hint', hintOpen, 'neutral'],
+                    ].map(([groupTitle, items, tone]) =>
+                      items.length > 0 ? (
+                        <div key={groupTitle} className="pl-wb-group">
+                          <div className="pl-wb-group-head">
+                            <span>{groupTitle}</span>
+                            <span className={`pl-wb-pill ${tone}`} style={{ height: 20, fontSize: 11 }}>
+                              {items.length}
+                            </span>
+                          </div>
+                          {items.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`pl-wb-check-item${
+                                activeFinding?.id === item.id ? ' is-selected' : ''
+                              }`}
+                              onClick={() => {
+                                setSelectedFindingId(item.id);
+                                setShowFullDiffForFix(false);
+                              }}
+                            >
+                              <strong>{item.title}</strong>
+                              <span>
+                                {item.filename.split('/').pop()}:{item.line}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null
+                    )}
+
+                    {liveMetrics.openFindings.length === 0 && (
+                      <div style={{ padding: '12px 6px', fontSize: 13, color: 'var(--wb-safe)' }}>
+                        All checks passed — ready to merge.
+                      </div>
+                    )}
+
+                    {resolvedList.length > 0 && (
+                      <div className="pl-wb-group" style={{ marginTop: 12 }}>
+                        <button
+                          type="button"
+                          className="pl-wb-group-head"
+                          style={{ width: '100%', border: 0, background: 'transparent', cursor: 'pointer' }}
+                          onClick={() => setShowResolvedGroup((v) => !v)}
+                        >
+                          <span>Resolved ({resolvedList.length})</span>
+                          {showResolvedGroup ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        </button>
+                        {showResolvedGroup &&
+                          resolvedList.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`pl-wb-check-item${
+                                activeFinding?.id === item.id ? ' is-selected' : ''
+                              }`}
+                              style={{ opacity: 0.68 }}
+                              onClick={() => {
+                                setSelectedFindingId(item.id);
+                                setShowFullDiffForFix(false);
+                              }}
+                            >
+                              <strong>✓ {item.title}</strong>
+                              <span>
+                                {item.filename.split('/').pop()}:{item.line}
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </aside>
+
+                {/* Main Focus Pane: Focused 5-10 Lines Before / After + Apply Fix */}
+                <section className="pl-wb-focus-pane" aria-label="Focused Issue Remediation">
+                  {!activeFinding ? (
+                    <div
+                      style={{
+                        flex: 1,
+                        display: 'grid',
+                        placeItems: 'center',
+                        padding: 32,
+                        textAlign: 'center',
+                      }}
+                    >
+                      <div style={{ maxWidth: 400, display: 'grid', gap: 10, justifyItems: 'center' }}>
+                        <ShieldCheck size={34} style={{ color: 'var(--wb-safe)' }} />
+                        <h2 style={{ margin: 0, fontSize: 18 }}>This PR looks clean</h2>
+                        <p style={{ margin: 0, fontSize: 13.5, color: 'var(--wb-muted)' }}>
+                          Zero security, performance, or hygiene blockers were detected across{' '}
+                          {pr.files?.length || 0} changed file(s).
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="pl-wb-focus-head">
+                        <div className="pl-wb-focus-title">
+                          <span
+                            className={`pl-wb-pill ${
+                              isFindingResolved
+                                ? 'safe'
+                                : activeFinding.severity === 'critical'
+                                  ? 'critical'
+                                  : activeFinding.severity === 'warning'
+                                    ? 'warning'
+                                    : 'neutral'
+                            }`}
+                          >
+                            {isFindingResolved
+                              ? 'Resolved'
+                              : activeFinding.severity === 'critical'
+                                ? 'Must Fix'
+                                : activeFinding.severity === 'warning'
+                                  ? 'Warning'
+                                  : 'Hint'}
+                          </span>
+                          <h2>{activeFinding.title}</h2>
+                          <span className="pl-wb-focus-loc">
+                            {activeFinding.filename}:{activeFinding.line}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="pl-wb-btn-sec sm"
+                          onClick={() => setShowFullDiffForFix((v) => !v)}
+                        >
+                          {showFullDiffForFix ? 'Show Focused Lines' : 'View Full File Diff'}
+                        </button>
+                      </div>
+
+                      <div className="pl-wb-focus-scroll">
+                        <p className="pl-wb-why">{activeFinding.message}</p>
+
+                        {showFullDiffForFix ? (
+                          <div className="pl-wb-code-panel" style={{ marginBottom: 16 }}>
+                            <div className="pl-wb-code-panel-head">
+                              <span>Full Diff — {activeFinding.filename}</span>
+                            </div>
+                            <div className="pl-wb-code-lines">
+                              {fullFileParsed.lines.map((line, idx) => (
+                                <div
+                                  key={idx}
+                                  className={`pl-wb-code-line${
+                                    line.kind === 'add'
+                                      ? ' is-add'
+                                      : line.kind === 'del'
+                                        ? ' is-del'
+                                        : line.kind === 'hunk'
+                                          ? ' is-hunk'
+                                          : ''
+                                  }`}
+                                >
+                                  <span className="pl-wb-code-ln">
+                                    {line.newNumber ?? line.oldNumber ?? '..'}
+                                  </span>
+                                  <span>
+                                    {line.kind === 'add'
+                                      ? '+'
+                                      : line.kind === 'del'
+                                        ? '-'
+                                        : line.kind === 'hunk'
+                                          ? '@@'
+                                          : ' '}
+                                  </span>
+                                  <span className="pl-wb-code-txt">{line.content}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="pl-wb-compare">
+                            {/* BEFORE (Focused 5-7 lines) */}
+                            <div className="pl-wb-code-panel">
+                              <div className="pl-wb-code-panel-head before">
+                                <span>Before (Current PR Code)</span>
+                              </div>
+                              <div className="pl-wb-code-lines">
+                                {focusedWindow.map((line, idx) => {
+                                  const isFlagged = line.newNumber === activeFinding.line;
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`pl-wb-code-line${
+                                        isFlagged ? ' is-target-bad' : ''
+                                      }`}
+                                    >
+                                      <span className="pl-wb-code-ln">
+                                        {line.newNumber ?? line.oldNumber ?? ''}
+                                      </span>
+                                      <span>{isFlagged ? '-' : ' '}</span>
+                                      <span className="pl-wb-code-txt">{line.content}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* AFTER (Recommended Fix Replacement) */}
+                            <div className="pl-wb-code-panel">
+                              <div className="pl-wb-code-panel-head after">
+                                <span>After (Recommended Fix)</span>
+                              </div>
+                              <div className="pl-wb-code-lines">
+                                {focusedWindow.map((line, idx) => {
+                                  const isFlagged = line.newNumber === activeFinding.line;
+                                  const text = isFlagged
+                                    ? activeFinding.suggestion || '// Remove or replace unsafe call'
+                                    : line.content;
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`pl-wb-code-line${
+                                        isFlagged ? ' is-target-good' : ''
+                                      }`}
+                                    >
+                                      <span className="pl-wb-code-ln">
+                                        {line.newNumber ?? line.oldNumber ?? ''}
+                                      </span>
+                                      <span>{isFlagged ? '+' : ' '}</span>
+                                      <span className="pl-wb-code-txt">{text}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="pl-wb-focus-actions">
+                          {typeof activeFinding.suggestion === 'string' && !isFindingResolved && (
+                            <button
+                              type="button"
+                              className="pl-wb-btn-primary"
+                              onClick={() => handleApplyFix(activeFinding)}
+                            >
+                              <Wrench size={14} /> Apply Fix
+                            </button>
+                          )}
+
+                          {activeFinding.suggestion && (
+                            <button
+                              type="button"
+                              className="pl-wb-btn-sec"
+                              onClick={() => handleCopySnippet(activeFinding)}
+                            >
+                              <Copy size={13} /> Copy Snippet
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="pl-wb-btn-sec"
+                            onClick={() =>
+                              setResolvedIds((prev) => ({
+                                ...prev,
+                                [activeFinding.id]: !prev[activeFinding.id],
+                              }))
+                            }
+                          >
+                            <Check size={13} /> {isFindingResolved ? 'Reopen Issue' : 'Mark Resolved'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="pl-wb-btn-sec"
+                            onClick={() => setShowAskDrawer((v) => !v)}
+                          >
+                            <Sparkles size={13} /> {showAskDrawer ? 'Hide Assistant' : 'Ask / Generate Test'}
+                          </button>
+                        </div>
+
+                        {showAskDrawer && (
+                          <div className="pl-wb-ask-box">
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="pl-wb-btn-sec sm"
+                                onClick={() => handleAsk(`Explain why ${activeFinding.title} is risky`)}
+                              >
+                                Why is this risky?
+                              </button>
+                              <button
+                                type="button"
+                                className="pl-wb-btn-sec sm"
+                                onClick={() => handleAsk(`Generate unit test for ${activeFinding.filename}`)}
+                              >
+                                Generate Unit Test
+                              </button>
+                            </div>
+
+                            {messages.length > 0 && (
+                              <div className="pl-wb-chat-list">
+                                {messages.map((m) => (
+                                  <div key={m.id} className={`pl-wb-chat-msg ${m.role}`}>
+                                    <ReactMarkdown>{m.content}</ReactMarkdown>
+                                  </div>
+                                ))}
+                                <div ref={chatBottomRef} />
+                              </div>
+                            )}
+
+                            <form
+                              className="pl-wb-pop-form"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                handleAsk();
+                              }}
+                            >
+                              <input
+                                id="pl-qa-input"
+                                name="prQuestion"
+                                type="text"
+                                value={qaInput}
+                                onChange={(e) => setQaInput(e.target.value)}
+                                placeholder="Ask about this issue or test cases..."
+                              />
+                              <button type="submit" className="pl-wb-btn-primary sm" aria-label="Send">
+                                <Send size={13} />
+                              </button>
+                            </form>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </section>
+              </div>
+            </>
+          )}
+
+          {/* ── Diff Tab ───────────────────────────────────────────────── */}
+          {viewMode === 'diff' && (
+            <div className="pl-wb-split" style={{ gridTemplateColumns: '250px minmax(0, 1fr)' }}>
+              <aside className="pl-wb-checklist">
+                <div className="pl-wb-checklist-scroll">
+                  <div className="pl-wb-group-head">
+                    <span>Changed Files</span>
+                    <span>{pr.files?.length || 0}</span>
+                  </div>
+                  {(pr.files || []).map((f) => (
+                    <button
+                      key={f.filename}
+                      type="button"
+                      className={`pl-wb-check-item${
+                        f.filename === diffTabFile?.filename ? ' is-selected' : ''
+                      }`}
+                      onClick={() => setSelectedDiffFile(f.filename)}
+                    >
+                      <strong>{f.filename}</strong>
+                      <span>
+                        +{f.additions} / -{f.deletions}
+                      </span>
                     </button>
                   ))}
                 </div>
-              )}
-            </div>
-          </div>
+              </aside>
 
-          {/* Bottom Persistent Ask PatchLens Chat */}
-          <div className="pl-right-chat">
-            <div className="pl-chat-head">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <MessageSquare size={12} style={{ color: 'var(--accent-text)' }} />
-                Ask PatchLens
-              </span>
-              <div style={{ display: 'flex', gap: 5 }}>
-                <button
-                  type="button"
-                  className="pl-chip"
-                  style={{ padding: '3px 8px', fontSize: 11 }}
-                  onClick={() => submitQuestion('Summarize security risks')}
-                >
-                  Risks?
-                </button>
-                <button
-                  type="button"
-                  className="pl-chip"
-                  style={{ padding: '3px 8px', fontSize: 11 }}
-                  onClick={() => submitQuestion('Generate unit test for this PR')}
-                >
-                  <Sparkles size={10} style={{ marginRight: 3, verticalAlign: '-1px' }} />
-                  Unit Test
-                </button>
-              </div>
-            </div>
-
-            <div className="pl-chat-messages">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`pl-chat-bubble ${msg.role === 'user' ? 'is-user' : 'is-bot'}`}
-                >
-                  <div className="pl-md">
-                    <ReactMarkdown>{msg.content}</ReactMarkdown>
+              <section className="pl-wb-focus-pane">
+                <div className="pl-wb-focus-head">
+                  <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 13 }}>
+                    {diffTabFile?.filename}
+                  </span>
+                  <button
+                    type="button"
+                    className="pl-wb-btn-sec sm"
+                    onClick={() => setViewMode('walkthrough')}
+                  >
+                    Back to Walkthrough
+                  </button>
+                </div>
+                <div className="pl-wb-focus-scroll">
+                  <div className="pl-wb-code-panel">
+                    <div className="pl-wb-code-lines">
+                      {diffTabParsed.lines.map((line, idx) => (
+                        <div
+                          key={idx}
+                          className={`pl-wb-code-line${
+                            line.kind === 'add'
+                              ? ' is-add'
+                              : line.kind === 'del'
+                                ? ' is-del'
+                                : line.kind === 'hunk'
+                                  ? ' is-hunk'
+                                  : ''
+                          }`}
+                        >
+                          <span className="pl-wb-code-ln">
+                            {line.newNumber ?? line.oldNumber ?? '..'}
+                          </span>
+                          <span>
+                            {line.kind === 'add'
+                              ? '+'
+                              : line.kind === 'del'
+                                ? '-'
+                                : line.kind === 'hunk'
+                                  ? '@@'
+                                  : ' '}
+                          </span>
+                          <span className="pl-wb-code-txt">{line.content}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
-              ))}
-              <div ref={chatBottomRef} />
+              </section>
             </div>
+          )}
 
-            <form
-              className="pl-chat-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                submitQuestion();
-              }}
-            >
-              <input
-                id="pl-qa-input"
-                name="prQuestion"
-                type="text"
-                value={qaInput}
-                onChange={(e) => setQaInput(e.target.value)}
-                placeholder="Ask about bugs, SQLi, or tests..."
-              />
-              <button type="submit" className="pl-btn sm" style={{ height: 34 }} aria-label="Send question">
-                <Send size={13} />
-              </button>
-            </form>
-          </div>
-        </aside>
-      </div>
+          {/* ── All Files Tab ──────────────────────────────────────────── */}
+          {viewMode === 'files' && (
+            <div className="pl-wb-verdict-card" style={{ padding: 0, overflow: 'hidden' }}>
+              <table className="pl-wb-files-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Language</th>
+                    <th>Changes</th>
+                    <th>Open Issues</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {analysis.summary.fileWalkthrough.map((fw) => {
+                    const openInFile = liveMetrics.openFindings.filter(
+                      (f) => f.filename === fw.filename
+                    );
+                    return (
+                      <tr key={fw.filename}>
+                        <td style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12.5 }}>
+                          <FileCode2 size={13} style={{ marginRight: 7, verticalAlign: '-2px' }} />
+                          {fw.filename}
+                        </td>
+                        <td style={{ color: 'var(--wb-muted)' }}>{fw.language}</td>
+                        <td style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12 }}>
+                          <span style={{ color: 'var(--wb-safe)' }}>+{fw.additions}</span>{' '}
+                          <span style={{ color: 'var(--wb-crit)' }}>-{fw.deletions}</span>
+                        </td>
+                        <td>
+                          {openInFile.length > 0 ? (
+                            <span
+                              className={`pl-wb-pill ${
+                                openInFile.some((i) => i.severity === 'critical')
+                                  ? 'critical'
+                                  : 'warning'
+                              }`}
+                            >
+                              {openInFile.length} open
+                            </span>
+                          ) : (
+                            <span className="pl-wb-pill safe">Clean</span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="pl-wb-btn-sec sm"
+                            onClick={() => {
+                              setSelectedDiffFile(fw.filename);
+                              setViewMode('diff');
+                            }}
+                          >
+                            View Diff
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {toastMsg && (
+        <div className="pl-wb-toast" role="status" aria-live="polite">
+          ✓ {toastMsg}
+        </div>
+      )}
 
       <SettingsModal
-        open={settingsOpen}
+        open={credsModalOpen}
         config={config}
         onSave={onSaveConfig}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => setCredsModalOpen(false)}
       />
     </div>
   );

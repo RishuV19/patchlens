@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applySuggestedFixToPatch,
+  buildCursorFixPrompt,
   buildReviewMarkdown,
   detectLanguage,
+  extractCodeWindow,
   parseUnifiedPatch,
 } from '../src/lib/diffParser.js';
 import { SAMPLE_PRS } from '../src/lib/samplePRs.js';
@@ -51,4 +53,17 @@ test('buildReviewMarkdown generates GitHub-compatible walkthrough table and sugg
   assert.ok(md.includes('| File | Additions / Deletions | Top Finding |'));
   assert.ok(md.includes('```suggestion'));
   assert.ok(md.includes('src/routes/invoices.ts'));
+});
+
+test('extractCodeWindow and buildCursorFixPrompt isolate contextual lines and format Cursor-ready prompt', () => {
+  const pr = SAMPLE_PRS[0];
+  const analysis = analyzePullRequest(pr, pr.repoContext);
+  const win = extractCodeWindow(pr.files[0].patch, 22, 2);
+  assert.ok(win.length >= 3 && win.length <= 5);
+  assert.ok(win.some((l) => l.newNumber === 22));
+
+  const prompt = buildCursorFixPrompt({ pr, openFindings: analysis.findings });
+  assert.ok(prompt.includes('src/routes/invoices.ts:22'));
+  assert.ok(prompt.includes("Why it's risky:"));
+  assert.ok(prompt.includes('Replace with:'));
 });
