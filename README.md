@@ -13,9 +13,13 @@
 ### 1. Swiss Editorial Hero & Live Diff Scanner
 > Minimalist interactive studio landing (`public/hero-studio.jpg`) with mouse-scrubbed optical parallax, `useTypewriter` conversational prompt, one-click PR audit pills, CLI copy action, and an interactive inline SQLi patch demo (`#scanner`).
 
-| Mouse-Scrubbed Studio Hero (`#top`) | Live PR Scanner & Inline Fix Preview (`#scanner`) |
+| Mouse-Scrubbed Studio Hero (`#top`) | Live Diagnostics Spread (`#scanner`) |
 | --- | --- |
-| ![PatchLens Editorial Hero](docs/screenshots/hero-mainframe.png) | ![PatchLens Live Scanner](docs/screenshots/scanner-mainframe.png) |
+| ![PatchLens Editorial Hero](docs/screenshots/hero-mainframe.png) | ![PatchLens Diagnostics Spread](docs/screenshots/scanner-mainframe.png) |
+
+| Benchmark Audit Carousel (`#audits`) |
+| --- |
+| ![PatchLens Benchmark Carousel](docs/screenshots/benchmarks-carousel.png) |
 
 ### 2. Fixed-Viewport 3-Pane Review Studio (`#workbench`)
 > Features a slim `Switch PR ▾` popover header, left-rail **Changed Files** & **Vector Context** cosine progress bars, center **Unified Diff** with collapsible inline cards (`Must Fix` expanded by default, `Warning` / `Hint` / `Resolved` slim until clicked), dynamic live **Risk Score** (`0–100`), `Sync Vectors` status feedback, and persistent multi-turn **Ask PatchLens** Markdown chat.
